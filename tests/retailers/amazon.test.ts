@@ -8,7 +8,7 @@ vi.mock('../../src/browser.ts')
 function makeHtml(inStock: boolean, price?: string): string {
   const availText = inStock ? 'In Stock.' : 'Currently unavailable.'
   const priceHtml = price
-    ? `<span class="a-price"><span class="a-offscreen">$${price}</span><span class="a-price-whole">${price.split('.')[0]}</span><span class="a-price-fraction">${price.split('.')[1] ?? '00'}</span></span>`
+    ? `<div id="corePrice_feature_div"><span class="a-price"><span class="a-offscreen">$${price}</span><span class="a-price-whole">${price.split('.')[0]}</span><span class="a-price-fraction">${price.split('.')[1] ?? '00'}</span></span></div>`
     : ''
   const cartBtn = inStock ? '<input id="add-to-cart-button" type="submit" value="Add to Cart">' : ''
   return `<html><body>
@@ -95,4 +95,55 @@ it('does not override User-Agent (mismatch with navigator.userAgent is a bot sig
   for (const [headers] of page.setExtraHTTPHeaders.mock.calls) {
     expect(Object.keys(headers).map((k: string) => k.toLowerCase())).not.toContain('user-agent')
   }
+})
+
+it('ignores prices outside the buy box (carousels, ads, accessories)', async () => {
+  const html = `<html><body>
+<h1 id="productTitle">PlayStation 5 Pro Console - 2TB</h1>
+<div id="availability"><span class="a-color-success">In Stock.</span></div>
+<div id="sponsored"><span class="a-price"><span class="a-offscreen">$79.99</span></span></div>
+<div id="corePrice_feature_div"><span class="a-price"><span class="a-offscreen">$1,099.99</span></span></div>
+</body></html>`
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(html) as any)
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  expect((await amazonChecker.check()).price).toBe(1099.99)
+})
+
+it('returns price:null when only non-buy-box prices exist', async () => {
+  const html = `<html><body>
+<h1 id="productTitle">PlayStation 5 Pro Console - 2TB</h1>
+<div id="availability"><span>In Stock.</span></div>
+<div id="sponsored"><span class="a-price"><span class="a-offscreen">$79.99</span></span></div>
+</body></html>`
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(html) as any)
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  expect((await amazonChecker.check()).price).toBeNull()
+})
+
+it('treats "No featured offers available" as out of stock (third-party only)', async () => {
+  const html = `<html><body>
+<h1 id="productTitle">PlayStation 5 Pro Console - 2TB</h1>
+<div id="buybox"><span>No featured offers available</span><a id="buybox-see-all-buying-choices">See All Buying Options</a></div>
+</body></html>`
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(html) as any)
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  const result = await amazonChecker.check()
+  expect(result.inStock).toBe(false)
+  expect(result.blocked).toBeFalsy()
+})
+
+it('flags the "Continue shopping" bot-check interstitial as blocked', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const html = `<html><body><form method="get" action="/errors/validateCaptcha"><button type="submit">Continue shopping</button></form>
+<script>var availability = 1</script></body></html>`
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(html) as any)
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  const result = await amazonChecker.check()
+  expect(result.blocked).toBe(true)
+  expect(result.inStock).toBe(false)
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('bot-check'))
 })
