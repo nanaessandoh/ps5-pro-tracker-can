@@ -75,3 +75,56 @@ it('sets a request timeout so a hung socket cannot stall the cycle', async () =>
   await bestBuyChecker.check()
   expect(vi.mocked(axios.get).mock.calls[0][1]).toMatchObject({ timeout: expect.any(Number) })
 })
+
+function routeGets(map: { offers?: unknown; offersError?: Error; availability?: unknown }) {
+  vi.mocked(axios.get).mockImplementation(async (url: string) => {
+    if (url.includes('/offers')) {
+      if (map.offersError) throw map.offersError
+      return { data: map.offers }
+    }
+    return map.availability ?? inStockResponse
+  })
+}
+
+const bbOffer = (o: Record<string, unknown> = {}) => ({
+  sellerId: 'bbyca', isWinner: true, isMarketplace: false, regularPrice: 1099.99, salePrice: 1049.99, ...o,
+})
+
+it('uses the live Best Buy sale price from the offers API', async () => {
+  routeGets({ offers: [bbOffer()] })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.price).toBe(1049.99)
+})
+
+it('ignores marketplace sellers and prefers the bbyca offer', async () => {
+  routeGets({ offers: [
+    bbOffer({ sellerId: 'scalper', isMarketplace: true, isWinner: true, salePrice: 1599 }),
+    bbOffer({ isWinner: false, salePrice: 1099.99 }),
+  ] })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  expect((await bestBuyChecker.check()).price).toBe(1099.99)
+})
+
+it('falls back to regularPrice when salePrice is missing', async () => {
+  routeGets({ offers: [bbOffer({ salePrice: undefined })] })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  expect((await bestBuyChecker.check()).price).toBe(1099.99)
+})
+
+it('falls back to BESTBUY_PS5_PRO_PRICE when the offers API fails', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  routeGets({ offersError: new Error('403') })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.inStock).toBe(true)
+  expect(result.price).toBe(899.99)
+})
+
+it('returns price:null when offers API fails and no env fallback is set', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  delete process.env.BESTBUY_PS5_PRO_PRICE
+  routeGets({ offersError: new Error('403') })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  expect((await bestBuyChecker.check()).price).toBeNull()
+})
