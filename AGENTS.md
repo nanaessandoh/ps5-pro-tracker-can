@@ -6,18 +6,18 @@ Guidelines for AI agents working in this repository.
 
 - **Runtime**: Node.js 20+, TypeScript 5 (strict, ESM, `noEmit`)
 - **Scraping**: Playwright + playwright-extra + puppeteer-extra-plugin-stealth for JS-rendered/bot-protected pages; axios for lightweight HTTP
-- **Notifications**: ntfy.sh via HTTP POST
+- **Notifications**: ntfy.sh via JSON POST to `https://ntfy.sh/` (UTF-8 titles)
 - **Scheduling**: node-cron
 - **Testing**: Vitest 2.x (`npm test` = `vitest run --passWithNoTests`)
 
 ## Architecture
 
-Each retailer is an independent module implementing `RetailerChecker` (`src/types.ts`). The orchestrator (`src/checker.ts`) runs all checkers concurrently with `Promise.allSettled`, tracks per-retailer state, and fires `sendAlert` only on out-of-stock → in-stock transitions at price ≤ `priceLimit`.
+Each retailer is an independent module implementing `RetailerChecker` (`src/types.ts`). The orchestrator (`src/checker.ts`) runs all checkers concurrently with `Promise.allSettled`, tracks per-retailer state, and fires `sendAlert` only on out-of-stock → in-stock transitions at price ≤ `priceLimit`. A failed `sendAlert` is logged and retried next cycle; it never aborts the cycle. `runCycle()` returns `false` and skips if the previous cycle is still running. Every outcome (ok / inStock / blocked / error, alerts, skips, durations) is recorded into `CycleStats`.
 
 ```
 src/
-  types.ts          — StockResult, RetailerChecker interfaces
-  notify.ts         — sendAlert(result, title?) via ntfy.sh JSON publish (UTF-8 safe)
+  types.ts          — StockResult (incl. optional blocked flag), RetailerChecker interfaces
+  notify.ts         — sendNotification({title, message, priority?, tags?, click?}); sendAlert(result) = stock alert at priority 5
   browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); blocks images/fonts/media, relaunches on crash
   jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
   config.ts         — parsePollInterval (validates POLL_INTERVAL_MS)
@@ -26,22 +26,25 @@ src/
   healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)
   stats.ts          — rolling 24h CycleStats; summary() feeds the daily heartbeat and stop message
   checker.ts        — StockOrchestrator class
-  heartbeat.ts      — daily 7AM EST cron via node-cron
+  heartbeat.ts      — daily 7AM America/Toronto cron; sends last cycle time + 24h summary
   index.ts          — entry point, polling loop, graceful shutdown
   retailers/
-    bestbuy.ts      — axios, availability API
+    bestbuy.ts      — axios, availability API + live price from offers API (bbyca seller only); env price is fallback
     walmart.ts      — axios, JSON-LD parsing
     staples.ts      — Playwright, JSON-LD parsing
-    ebgames.ts      — Playwright, JSON-LD parsing (array format)
-    amazon.ts       — Playwright, DOM selectors, bot-block fallback
-    costco.ts       — Playwright, JSON-LD, two URLs
+    ebgames.ts      — Playwright, JSON-LD parsing
+    amazon.ts       — Playwright, DOM selectors; buy-box price only; validateCaptcha interstitial → blocked
+    costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
 ```
 
 ## Development Rules
 
 - **TDD required**: write the failing test first, watch it fail, then implement. Never write production code without a failing test.
 - **RetailerChecker pattern**: every new retailer must implement `{ name, url, check(): Promise<StockResult> }`.
-- **Bot-block fallback**: if a Playwright checker cannot find product elements, return `{ inStock: false, price: null }` and `console.warn` — never throw.
+- **Bot-block fallback**: if a checker cannot find product data, return `{ inStock: false, price: null, blocked: true }` and `console.warn` — never throw. Use `parseProductJsonLd(...).found` for JSON-LD retailers.
+- **Never bypass bot checks**: do not click through or solve challenge pages (e.g. Amazon's "Continue shopping" `validateCaptcha` page). Report `blocked: true` instead.
+- **Timeouts**: every axios call sets `timeout`; every Playwright `goto` sets `timeout`. A hung request must not stall the cycle.
+- **Status messages**: use `sendNotification` with priority < 5. Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
 - **Imports**: use `.ts` extensions on all local imports (required by `allowImportingTsExtensions`).
@@ -52,15 +55,15 @@ src/
 npm test
 ```
 
-Browser tests in `tests/browser.test.ts` use real Playwright (slow, ~400ms). All retailer tests mock `src/browser.ts` via `vi.mock`. All notify tests mock `axios`.
+Browser tests in `tests/browser.test.ts` use real Playwright (slow, ~400ms). All retailer tests mock `src/browser.ts` via `vi.mock` (mock `newPage()` must return a fresh page per call — Costco opens pages in parallel). All notify/healthcheck tests mock `axios`. Watchdog tests use fake timers.
 
 ## Environment
 
-Required in `.env`:
+In `.env`:
 ```
 NTFY_TOPIC=<topic>          # mandatory — startup throws if missing
-POLL_INTERVAL_MS=60000      # optional, default 60000
-BESTBUY_PS5_PRO_PRICE=...   # optional, default null (no alert if unset)
+POLL_INTERVAL_MS=60000      # optional, default 60000, min 10000 — invalid values exit at startup
+BESTBUY_PS5_PRO_PRICE=...   # optional fallback, used only if Best Buy's offers API fails
 HEALTHCHECK_PING_URL=...    # optional, e.g. healthchecks.io ping URL; alerts if the process dies hard
 ```
 
