@@ -12,6 +12,8 @@ Guidelines for AI agents working in this repository.
 
 ## Architecture
 
+Amazon CA is intentionally not tracked (constant bot-check pages; covered externally by Keepa + auto-buy). Do not re-add it.
+
 Each retailer is an independent module implementing `RetailerChecker` (`src/types.ts`). The orchestrator (`src/checker.ts`) runs all checkers concurrently with `Promise.allSettled`, tracks per-retailer state, and fires `sendAlert` only on out-of-stock → in-stock transitions at price ≤ `priceLimit`. A failed `sendAlert` is logged and retried next cycle; it never aborts the cycle. `runCycle()` returns `false` and skips if the previous cycle is still running. Every outcome (ok / inStock / blocked / error, alerts, skips, durations) is recorded into `CycleStats`.
 
 ```
@@ -33,7 +35,6 @@ src/
     walmart.ts      — axios, JSON-LD parsing
     staples.ts      — Playwright, JSON-LD parsing
     ebgames.ts      — Playwright, JSON-LD parsing
-    amazon.ts       — Playwright, DOM selectors; buy-box price only; validateCaptcha interstitial → blocked
     costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
 ```
 
@@ -42,7 +43,7 @@ src/
 - **TDD required**: write the failing test first, watch it fail, then implement. Never write production code without a failing test.
 - **RetailerChecker pattern**: every new retailer must implement `{ name, url, check(): Promise<StockResult> }`.
 - **Bot-block fallback**: if a checker cannot find product data, return `{ inStock: false, price: null, blocked: true }` and `console.warn` — never throw. Use `parseProductJsonLd(...).found` for JSON-LD retailers.
-- **Never bypass bot checks**: do not click through or solve challenge pages (e.g. Amazon's "Continue shopping" `validateCaptcha` page). Report `blocked: true` instead.
+- **Never bypass bot checks**: do not click through or solve challenge pages (e.g. Cloudflare or CAPTCHA interstitials). Report `blocked: true` instead.
 - **Timeouts**: every axios call sets `timeout`; every Playwright `goto` sets `timeout`. A hung request must not stall the cycle.
 - **Status messages**: use `sendNotification` with priority < 5. Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.

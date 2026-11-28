@@ -1,6 +1,6 @@
 # PS5 Pro Stock Tracker (Canada)
 
-Polls 6 Canadian retailers every 60 seconds for PS5 Pro availability and sends a push notification via [ntfy.sh](https://ntfy.sh) the moment stock appears at ≤ $1,200 CAD. It also tells you when the tracker itself stops, crashes, or stalls, and sends a daily summary.
+Polls 5 Canadian retailers every 60 seconds for PS5 Pro availability and sends a push notification via [ntfy.sh](https://ntfy.sh) the moment stock appears at ≤ $1,200 CAD. It also tells you when the tracker itself stops, crashes, or stalls, and sends a daily summary.
 
 ## Retailers
 
@@ -10,7 +10,6 @@ Polls 6 Canadian retailers every 60 seconds for PS5 Pro availability and sends a
 | Walmart CA | axios + JSON-LD embedded in product page |
 | Staples CA | Playwright + JSON-LD (Cloudflare-protected) |
 | EB Games CA | Playwright + JSON-LD (Cloudflare-protected) |
-| Amazon CA | Playwright + DOM selectors; price read from the buy box only |
 | Costco CA | Playwright + JSON-LD, two bundle URLs checked in parallel |
 
 All JSON-LD retailers share one parser (`src/jsonld.ts`) that handles arrays, `@graph`, `http://`/`https://`/bare `InStock` values, `"1,099.99"`-style prices and `AggregateOffer.lowPrice`.
@@ -80,7 +79,6 @@ Best Buy CA: 1438 ok
 Walmart CA: 1210 ok, 228 error, 0 blocked — last error: timeout of 20000ms exceeded
 Staples CA: 1438 ok
 EB Games CA: 1438 ok
-Amazon CA: 37 ok, 0 error, 1401 blocked
 Costco CA: 1438 ok · in stock 3× (lowest $1189.99)
 Alerts sent: 1 (Costco CA)
 ```
@@ -96,7 +94,7 @@ npm start         # start tracker (requires .env)
 
 ## Notes
 
-- **Amazon CA**: usually serves a "Continue shopping" bot-check page. The tracker does **not** click through it — it reports Amazon as `blocked` for that cycle. When the real page loads, the price is read from the buy box only, and "No featured offers available" (third-party sellers only) counts as out of stock. For reliable Amazon coverage, set a back-in-stock or price alert on [Keepa](https://keepa.com) or [camelcamelcamel](https://camelcamelcamel.com) for ASIN `B0FTMY4YZ2`.
 - **Best Buy CA**: price comes live from Best Buy Canada's own offer (marketplace sellers are ignored). `BESTBUY_PS5_PRO_PRICE` is only a fallback when that API fails; if it's unset too, the price is unknown and no alert is sent.
 - **Costco CA**: checks two bundle URLs — grey camo DualSense bundle (~$1,189) and disc drive bundle (~$1,194). Both are within the $1,200 limit. One URL failing doesn't hide an in-stock result from the other.
+- **Amazon CA**: not tracked. Amazon served a bot-check page on almost every cycle, so the checker was removed. Use a [Keepa](https://keepa.com) back-in-stock alert and Amazon's own auto-buy instead (ASIN `B0FTMY4YZ2`).
 - **Overlapping cycles**: if a cycle is still running when the next one is due, the new one is skipped (counted as `skipped` in the summary).

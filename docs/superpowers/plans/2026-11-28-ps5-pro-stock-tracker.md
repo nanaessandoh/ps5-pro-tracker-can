@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Historical note (2026-11-28):** Amazon CA (Task 8) was later removed from the app. It was blocked by bot-check pages on almost every cycle and is now covered by Keepa alerts + Amazon auto-buy. The app tracks 5 retailers.
+
 **Goal:** Poll 6 Canadian retailer URLs for PS5 Pro stock every 60 seconds and send an ntfy.sh push notification (priority: max) when stock is found at price ≤ $1,200.
 
 **Architecture:** Each retailer is an independent module implementing a `RetailerChecker` interface. API-capable retailers (Best Buy, Walmart, Staples) use axios for lightweight polling; JS-rendered retailers (EB Games, Amazon, Costco) share a single Playwright browser instance. A central orchestrator runs all checkers concurrently, tracks previous state per retailer, and fires ntfy.sh notifications only on out-of-stock → in-stock transitions at price ≤ $1,200.

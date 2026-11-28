@@ -12,7 +12,6 @@ import { bestBuyChecker } from './retailers/bestbuy.ts'
 import { walmartChecker } from './retailers/walmart.ts'
 import { staplesChecker } from './retailers/staples.ts'
 import { ebGamesChecker } from './retailers/ebgames.ts'
-import { amazonChecker } from './retailers/amazon.ts'
 import { costcoChecker } from './retailers/costco.ts'
 
 if (!process.env.NTFY_TOPIC) {
@@ -32,7 +31,7 @@ try {
   process.exit(1)
 }
 
-const checkers = [bestBuyChecker, walmartChecker, staplesChecker, ebGamesChecker, amazonChecker, costcoChecker]
+const checkers = [bestBuyChecker, walmartChecker, staplesChecker, ebGamesChecker, costcoChecker]
 const stats = new CycleStats()
 const orchestrator = new StockOrchestrator(checkers, PRICE_LIMIT, stats)
 

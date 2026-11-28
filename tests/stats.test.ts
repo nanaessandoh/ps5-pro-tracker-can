@@ -34,11 +34,11 @@ it('summarises per-retailer ok / error / blocked counts with last error', () => 
 
 it('reports in-stock sightings with lowest price', () => {
   const s = new CycleStats()
-  s.recordResult(T0, 'Amazon CA', { kind: 'inStock', price: 1149.99 })
-  s.recordResult(T0, 'Amazon CA', { kind: 'inStock', price: 1099.99 })
-  s.recordResult(T0, 'Amazon CA', { kind: 'inStock', price: null })
+  s.recordResult(T0, 'Costco CA', { kind: 'inStock', price: 1149.99 })
+  s.recordResult(T0, 'Costco CA', { kind: 'inStock', price: 1099.99 })
+  s.recordResult(T0, 'Costco CA', { kind: 'inStock', price: null })
   const out = s.summary(T0 + 1000)
-  expect(out).toMatch(/Amazon CA: 3 ok · in stock 3× \(lowest \$1099\.99\)/)
+  expect(out).toMatch(/Costco CA: 3 ok · in stock 3× \(lowest \$1099\.99\)/)
 })
 
 it('lists alerts sent and failed', () => {
