@@ -31,6 +31,7 @@ it('heartbeat callback calls sendAlert with inStock:false and heartbeat message'
     expect.objectContaining({
       retailer: '✅ Tracker Heartbeat',
       inStock: false,
+      url: expect.stringContaining('2026-11-28T10:00:00'),
     }),
     '✅ PS5 Tracker Alive'
   )

@@ -46,7 +46,7 @@ export const amazonChecker: RetailerChecker = {
   async check(): Promise<StockResult> {
     const browser = await getBrowser()
     const page = await browser.newPage()
-    const ua = USER_AGENTS[Math.floor(USER_AGENTS.length * 0.5)]
+    const ua = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)]
     try {
       await page.setExtraHTTPHeaders({
         'Accept-Language': 'en-CA,en;q=0.9',

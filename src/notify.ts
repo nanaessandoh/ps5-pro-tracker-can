@@ -6,7 +6,8 @@ export async function sendAlert(result: StockResult, title = '🚨 PS5 Pro IN ST
     throw new Error('NTFY_TOPIC env var not set')
   }
 
-  const body = `${result.retailer} — $${result.price}\n${result.url}`
+  const priceDisplay = result.price !== null ? ` — $${result.price}` : ''
+  const body = `${result.retailer}${priceDisplay}\n${result.url}`.trim()
 
   await axios.post(
     `https://ntfy.sh/${process.env.NTFY_TOPIC}`,

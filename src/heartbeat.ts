@@ -15,7 +15,7 @@ export function scheduleHeartbeat(lastCycleRef: { timestamp: Date | null }): voi
             retailer: '✅ Tracker Heartbeat',
             inStock: false,
             price: null,
-            url: '',
+            url: `Last cycle: ${lastSeen}`,
           },
           '✅ PS5 Tracker Alive'
         )

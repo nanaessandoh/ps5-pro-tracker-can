@@ -42,3 +42,13 @@ it('includes price and URL in notification body', async () => {
   expect(body).toContain('749.99')
   expect(body).toContain('https://bestbuy.ca/product')
 })
+
+it('body does not contain $null when price is null (heartbeat case)', async () => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendAlert } = await import('../src/notify.ts')
+  await sendAlert({ retailer: '✅ Tracker Heartbeat', inStock: false, price: null, url: 'Last cycle: 2026-11-28T10:00:00Z' })
+  const body = vi.mocked(axios.post).mock.calls[0][1] as string
+  expect(body).not.toContain('$null')
+  expect(body).toContain('Last cycle:')
+})
