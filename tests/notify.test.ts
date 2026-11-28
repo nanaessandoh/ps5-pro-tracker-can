@@ -3,10 +3,17 @@ import axios from 'axios'
 
 vi.mock('axios')
 
+// Published as JSON to the ntfy root URL (not headers) so UTF-8 titles
+// such as emoji survive — HTTP headers are Latin-1 only.
+
 beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
 })
+
+function lastPayload() {
+  return vi.mocked(axios.post).mock.calls[0][1] as Record<string, unknown>
+}
 
 it('throws if NTFY_TOPIC env var is not set', async () => {
   delete process.env.NTFY_TOPIC
@@ -16,39 +23,67 @@ it('throws if NTFY_TOPIC env var is not set', async () => {
   ).rejects.toThrow('NTFY_TOPIC')
 })
 
-it('POSTs to ntfy.sh with correct headers and body', async () => {
+it('POSTs JSON to the ntfy root URL with topic, title and max priority', async () => {
   process.env.NTFY_TOPIC = 'test-topic'
   vi.mocked(axios.post).mockResolvedValue({ status: 200 })
   const { sendAlert } = await import('../src/notify.ts')
   await sendAlert({ retailer: 'Best Buy CA', inStock: true, price: 749.99, url: 'https://bestbuy.ca/product' })
   expect(vi.mocked(axios.post)).toHaveBeenCalledWith(
-    'https://ntfy.sh/test-topic',
-    expect.stringContaining('Best Buy CA'),
+    'https://ntfy.sh/',
     expect.objectContaining({
-      headers: expect.objectContaining({
-        Title: '🚨 PS5 Pro IN STOCK',
-        Priority: 'max',
-      })
-    })
+      topic: 'test-topic',
+      title: '🚨 PS5 Pro IN STOCK',
+      priority: 5,
+      tags: ['rotating_light'],
+      click: 'https://bestbuy.ca/product',
+    }),
+    expect.anything(),
   )
 })
 
-it('includes price and URL in notification body', async () => {
+it('keeps emoji in the title (no header encoding)', async () => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendAlert } = await import('../src/notify.ts')
+  await sendAlert({ retailer: 'X', inStock: true, price: 1, url: 'https://x.ca' }, '✅ PS5 Tracker Alive')
+  expect(lastPayload().title).toBe('✅ PS5 Tracker Alive')
+  const config = vi.mocked(axios.post).mock.calls[0][2] as { headers?: Record<string, string> }
+  expect(config.headers?.Title).toBeUndefined()
+})
+
+it('includes retailer, price and URL in the message', async () => {
   process.env.NTFY_TOPIC = 'test-topic'
   vi.mocked(axios.post).mockResolvedValue({ status: 200 })
   const { sendAlert } = await import('../src/notify.ts')
   await sendAlert({ retailer: 'Best Buy CA', inStock: true, price: 749.99, url: 'https://bestbuy.ca/product' })
-  const body = vi.mocked(axios.post).mock.calls[0][1] as string
-  expect(body).toContain('749.99')
-  expect(body).toContain('https://bestbuy.ca/product')
+  const message = lastPayload().message as string
+  expect(message).toContain('Best Buy CA')
+  expect(message).toContain('749.99')
+  expect(message).toContain('https://bestbuy.ca/product')
 })
 
-it('body does not contain $null when price is null (heartbeat case)', async () => {
+it('message does not contain $null when price is null (heartbeat case)', async () => {
   process.env.NTFY_TOPIC = 'test-topic'
   vi.mocked(axios.post).mockResolvedValue({ status: 200 })
   const { sendAlert } = await import('../src/notify.ts')
   await sendAlert({ retailer: '✅ Tracker Heartbeat', inStock: false, price: null, url: 'Last cycle: 2026-11-28T10:00:00Z' })
-  const body = vi.mocked(axios.post).mock.calls[0][1] as string
-  expect(body).not.toContain('$null')
-  expect(body).toContain('Last cycle:')
+  const message = lastPayload().message as string
+  expect(message).not.toContain('$null')
+  expect(message).toContain('Last cycle:')
+})
+
+it.each(['', 'Last cycle: 2026-11-28T10:00:00Z'])('omits click when url %j is not an http(s) URL', async (url) => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendAlert } = await import('../src/notify.ts')
+  await sendAlert({ retailer: 'Heartbeat', inStock: false, price: null, url })
+  expect(lastPayload()).not.toHaveProperty('click')
+})
+
+it('sets a request timeout on the ntfy POST', async () => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendAlert } = await import('../src/notify.ts')
+  await sendAlert({ retailer: 'X', inStock: true, price: 1, url: 'https://x.ca' })
+  expect(vi.mocked(axios.post).mock.calls[0][2]).toMatchObject({ timeout: expect.any(Number) })
 })

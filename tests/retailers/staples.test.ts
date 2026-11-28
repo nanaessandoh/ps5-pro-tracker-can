@@ -71,3 +71,21 @@ it('returns inStock:false when no JSON-LD found in page', async () => {
   expect(result.inStock).toBe(false)
   expect(result.price).toBeNull()
 })
+
+it('warns when no product JSON-LD is found (bot-block)', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser('<html><body>Just a moment...</body></html>') as any)
+  const { staplesChecker } = await import('../../src/retailers/staples.ts')
+  await staplesChecker.check()
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('[Staples CA]'))
+  warn.mockRestore()
+})
+
+it('parses http://schema.org/InStock availability variant', async () => {
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(makeHtml('http://schema.org/InStock', 1099.99)) as any)
+  const { staplesChecker } = await import('../../src/retailers/staples.ts')
+  const result = await staplesChecker.check()
+  expect(result.inStock).toBe(true)
+})

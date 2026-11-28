@@ -115,3 +115,75 @@ it('logs a warning when a checker throws', async () => {
   expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Failing'), expect.stringContaining('network timeout'))
   warnSpy.mockRestore()
 })
+
+it('skips a cycle when the previous one is still running', async () => {
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  let release!: (r: StockResult) => void
+  const checker: RetailerChecker = {
+    name: 'Slow', url: 'https://slow.ca',
+    check: vi.fn().mockImplementation(() => new Promise<StockResult>(r => { release = r })),
+  }
+  const orch = new StockOrchestrator([checker], 1200)
+  const first = orch.runCycle()
+  const second = orch.runCycle()
+  release(makeResult({ inStock: false, price: null }))
+  await Promise.all([first, second])
+  expect(checker.check).toHaveBeenCalledOnce()
+
+  // Guard releases after completion
+  const third = orch.runCycle()
+  release(makeResult({ inStock: false, price: null }))
+  await third
+  expect(checker.check).toHaveBeenCalledTimes(2)
+})
+
+it('returns false for a skipped cycle and true for a completed one', async () => {
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  let release!: (r: StockResult) => void
+  const checker: RetailerChecker = {
+    name: 'Slow', url: 'https://slow.ca',
+    check: vi.fn().mockImplementation(() => new Promise<StockResult>(r => { release = r })),
+  }
+  const orch = new StockOrchestrator([checker], 1200)
+  const first = orch.runCycle()
+  const second = orch.runCycle()
+  release(makeResult({ inStock: false, price: null }))
+  expect(await first).toBe(true)
+  expect(await second).toBe(false)
+})
+
+it('a failed sendAlert does not stop alerts for other retailers', async () => {
+  const { sendAlert } = await import('../src/notify.ts')
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(sendAlert).mockRejectedValueOnce(new Error('ntfy 502')).mockResolvedValue(undefined)
+  const a = makeChecker('A', makeResult({ retailer: 'A' }))
+  const b = makeChecker('B', makeResult({ retailer: 'B' }))
+  const orch = new StockOrchestrator([a, b], 1200)
+  await expect(orch.runCycle()).resolves.toBe(true)
+  expect(vi.mocked(sendAlert)).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(sendAlert).mock.calls[1][0]).toMatchObject({ retailer: 'B' })
+})
+
+it('retries the alert next cycle when sendAlert failed', async () => {
+  const { sendAlert } = await import('../src/notify.ts')
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(sendAlert).mockRejectedValueOnce(new Error('ntfy 502')).mockResolvedValue(undefined)
+  const a = makeChecker('A', makeResult({ retailer: 'A' }))
+  const orch = new StockOrchestrator([a], 1200)
+  await orch.runCycle()
+  await orch.runCycle()
+  await orch.runCycle()
+  expect(vi.mocked(sendAlert)).toHaveBeenCalledTimes(2) // fail, success, then latched
+})
+
+it('logs non-Error rejection reasons without crashing', async () => {
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const checker: RetailerChecker = { name: 'Weird', url: 'x', check: vi.fn().mockRejectedValue('boom') }
+  const orch = new StockOrchestrator([checker], 1200)
+  await expect(orch.runCycle()).resolves.toBe(true)
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Weird'), 'boom')
+  warn.mockRestore()
+})

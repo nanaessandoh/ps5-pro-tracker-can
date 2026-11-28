@@ -17,8 +17,13 @@ Each retailer is an independent module implementing `RetailerChecker` (`src/type
 ```
 src/
   types.ts          — StockResult, RetailerChecker interfaces
-  notify.ts         — sendAlert(result, title?) via ntfy.sh
-  browser.ts        — singleton Playwright browser (getBrowser / closeBrowser)
+  notify.ts         — sendAlert(result, title?) via ntfy.sh JSON publish (UTF-8 safe)
+  browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); blocks images/fonts/media, relaunches on crash
+  jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
+  config.ts         — parsePollInterval (validates POLL_INTERVAL_MS)
+  watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
+  shutdown.ts       — idempotent notify → cleanup → exit for signals and crashes
+  healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)
   checker.ts        — StockOrchestrator class
   heartbeat.ts      — daily 7AM EST cron via node-cron
   index.ts          — entry point, polling loop, graceful shutdown
@@ -55,6 +60,9 @@ Required in `.env`:
 NTFY_TOPIC=<topic>          # mandatory — startup throws if missing
 POLL_INTERVAL_MS=60000      # optional, default 60000
 BESTBUY_PS5_PRO_PRICE=...   # optional, default null (no alert if unset)
+HEALTHCHECK_PING_URL=...    # optional, e.g. healthchecks.io ping URL; alerts if the process dies hard
 ```
+
+Signal handling is owned by `index.ts`. Keep `handleSIGINT/SIGTERM/SIGHUP: false` on the Playwright launch — Playwright's defaults `process.exit(130)` before the "stopped" notification is sent.
 
 Do not commit `.env`. The `.env.example` is committed and shows all variables.

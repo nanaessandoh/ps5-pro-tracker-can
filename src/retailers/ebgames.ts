@@ -3,41 +3,10 @@
 // price is a number, availability uses schema.org URL.
 
 import { getBrowser } from '../browser.ts'
+import { parseProductJsonLd } from '../jsonld.ts'
 import type { RetailerChecker, StockResult } from '../types.ts'
 
 const URL = 'https://www.ebgames.ca/shop/playstation-5-pro-console-108371'
-
-function parseJsonLd(html: string): { inStock: boolean; price: number | null } {
-  const matches = [...html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)]
-
-  for (const match of matches) {
-    try {
-      const parsed = JSON.parse(match[1])
-      const items = Array.isArray(parsed) ? parsed : [parsed]
-
-      for (const data of items) {
-        if (data?.['@type'] !== 'Product') continue
-        if (!data.name?.includes('PlayStation')) continue
-
-        let offers = data.offers
-        if (Array.isArray(offers)) offers = offers[0]
-        if (!offers) continue
-
-        const availability = offers.availability ?? ''
-        const inStock = availability === 'https://schema.org/InStock'
-
-        const rawPrice = offers.price
-        const price = rawPrice != null && !Number.isNaN(Number(rawPrice)) ? Number(rawPrice) : null
-
-        return { inStock, price }
-      }
-    } catch {
-      // skip malformed block
-    }
-  }
-
-  return { inStock: false, price: null }
-}
 
 export const ebGamesChecker: RetailerChecker = {
   name: 'EB Games CA',
@@ -50,7 +19,8 @@ export const ebGamesChecker: RetailerChecker = {
       await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-CA,en;q=0.9' })
       await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
       const html = await page.content()
-      const { inStock, price } = parseJsonLd(html)
+      const { found, inStock, price } = parseProductJsonLd(html, 'PlayStation')
+      if (!found) console.warn('[EB Games CA] No product JSON-LD — likely bot-blocked, skipping this cycle')
       return { retailer: 'EB Games CA', inStock, price, url: URL }
     } finally {
       await page.close()

@@ -68,3 +68,10 @@ it('returns inStock:false when API returns empty availabilities', async () => {
   const result = await bestBuyChecker.check()
   expect(result.inStock).toBe(false)
 })
+
+it('sets a request timeout so a hung socket cannot stall the cycle', async () => {
+  vi.mocked(axios.get).mockResolvedValue(inStockResponse)
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  await bestBuyChecker.check()
+  expect(vi.mocked(axios.get).mock.calls[0][1]).toMatchObject({ timeout: expect.any(Number) })
+})

@@ -15,6 +15,7 @@ export const bestBuyChecker: RetailerChecker = {
 
   async check(): Promise<StockResult> {
     const response = await axios.get(AVAILABILITY_API, {
+      timeout: 20000,
       headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
     })
 

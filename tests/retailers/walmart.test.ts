@@ -54,3 +54,28 @@ it('returns inStock:false when no JSON-LD found in page', async () => {
   expect(result.inStock).toBe(false)
   expect(result.price).toBeNull()
 })
+
+it('sets a request timeout so a hung socket cannot stall the cycle', async () => {
+  vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/InStock', 850) })
+  const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+  await walmartChecker.check()
+  expect(vi.mocked(axios.get).mock.calls[0][1]).toMatchObject({ timeout: expect.any(Number) })
+})
+
+it('warns when no product JSON-LD is found (bot-block)', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.mocked(axios.get).mockResolvedValue({ data: '<html><body>Loading...</body></html>' })
+  const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+  await walmartChecker.check()
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('[Walmart CA]'))
+  warn.mockRestore()
+})
+
+it('parses JSON-LD delivered as an array', async () => {
+  const html = `<html><body><script type="application/ld+json">[{"@type":"BreadcrumbList"},{"@type":"Product","name":"PlayStation®5 Pro Console","offers":{"price":850,"availability":"https://schema.org/InStock"}}]</script></body></html>`
+  vi.mocked(axios.get).mockResolvedValue({ data: html })
+  const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+  const result = await walmartChecker.check()
+  expect(result.inStock).toBe(true)
+  expect(result.price).toBe(850)
+})

@@ -11,7 +11,24 @@ export class StockOrchestrator {
     this.state = new Map(checkers.map(c => [c.name, false]))
   }
 
-  async runCycle(): Promise<void> {
+  private running = false
+
+  /**
+   * Runs one poll cycle. Returns false (and does nothing) if the previous
+   * cycle is still in flight, so slow cycles never stack up pages/requests.
+   */
+  async runCycle(): Promise<boolean> {
+    if (this.running) return false
+    this.running = true
+    try {
+      await this.doCycle()
+      return true
+    } finally {
+      this.running = false
+    }
+  }
+
+  private async doCycle(): Promise<void> {
     const results = await Promise.allSettled(this.checkers.map(c => c.check()))
 
     for (let i = 0; i < results.length; i++) {
@@ -19,7 +36,8 @@ export class StockOrchestrator {
       const checker = this.checkers[i]
 
       if (settled.status === 'rejected') {
-        console.warn(`[${checker.name}] Check failed:`, (settled.reason as Error).message)
+        const reason = settled.reason
+        console.warn(`[${checker.name}] Check failed:`, reason instanceof Error ? reason.message : String(reason))
         continue
       }
 
@@ -32,8 +50,13 @@ export class StockOrchestrator {
 
       // In stock — check price and state before alerting
       if (result.price !== null && result.price <= this.priceLimit && !this.state.get(checker.name)) {
-        await sendAlert(result)
-        this.state.set(checker.name, true)
+        try {
+          await sendAlert(result)
+          this.state.set(checker.name, true)
+        } catch (err) {
+          // Leave state false so the alert is retried next cycle; keep processing others.
+          console.error(`[${checker.name}] sendAlert failed:`, err instanceof Error ? err.message : String(err))
+        }
       }
     }
   }

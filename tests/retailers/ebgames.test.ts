@@ -71,3 +71,21 @@ it('returns inStock:false when no JSON-LD found in page', async () => {
   expect(result.inStock).toBe(false)
   expect(result.price).toBeNull()
 })
+
+it('warns when no product JSON-LD is found (bot-block)', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser('<html><body>Just a moment...</body></html>') as any)
+  const { ebGamesChecker } = await import('../../src/retailers/ebgames.ts')
+  await ebGamesChecker.check()
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('[EB Games CA]'))
+  warn.mockRestore()
+})
+
+it('parses http://schema.org/InStock availability variant', async () => {
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(makeHtml('http://schema.org/InStock', 1099.99)) as any)
+  const { ebGamesChecker } = await import('../../src/retailers/ebgames.ts')
+  const result = await ebGamesChecker.check()
+  expect(result.inStock).toBe(true)
+})
