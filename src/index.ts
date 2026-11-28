@@ -2,6 +2,7 @@ import 'dotenv/config'
 import { StockOrchestrator } from './checker.ts'
 import { closeBrowser } from './browser.ts'
 import { scheduleHeartbeat } from './heartbeat.ts'
+import { sendAlert } from './notify.ts'
 import { bestBuyChecker } from './retailers/bestbuy.ts'
 import { walmartChecker } from './retailers/walmart.ts'
 import { staplesChecker } from './retailers/staples.ts'
@@ -23,6 +24,11 @@ const orchestrator = new StockOrchestrator(checkers, PRICE_LIMIT)
 const lastCycleRef: { timestamp: Date | null } = { timestamp: null }
 
 scheduleHeartbeat(lastCycleRef)
+
+sendAlert(
+  { retailer: '🟢 Tracker Started', inStock: false, price: null, url: '' },
+  '🟢 PS5 Tracker Started'
+).catch(err => console.error('Startup notification failed:', err))
 
 async function runAndRecord(): Promise<void> {
   console.log(`[${new Date().toISOString()}] Running poll cycle...`)
