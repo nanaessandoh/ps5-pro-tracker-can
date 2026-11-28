@@ -46,7 +46,7 @@ const intervalId = setInterval(() => {
 async function shutdown(): Promise<void> {
   console.log('\nShutting down...')
   clearInterval(intervalId)
-  await closeBrowser()
+  await Promise.race([closeBrowser(), new Promise(r => setTimeout(r, 3000))])
   process.exit(0)
 }
 
