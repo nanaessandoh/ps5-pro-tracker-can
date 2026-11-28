@@ -1,4 +1,4 @@
-import { sendAlert } from './notify.ts'
+import { sendNotification } from './notify.ts'
 
 export interface WatchdogOptions {
   /** Alert when no cycle has completed for longer than this. */
@@ -33,19 +33,23 @@ export function startStallWatchdog(
     try {
       if (isStale) {
         const since = lastCycleRef.timestamp ? lastCycleRef.timestamp.toISOString() : 'startup (no cycles yet)'
-        await sendAlert(
-          { retailer: `⚠️ No completed cycle in ${Math.round(ageMs / 60000)} min`, inStock: false, price: null, url: `Last cycle: ${since}` },
-          '⚠️ PS5 Tracker Stalled',
-        )
+        await sendNotification({
+          title: '⚠️ PS5 Tracker Stalled',
+          message: `No completed cycle in ${Math.round(ageMs / 60000)} min\nLast cycle: ${since}`,
+          priority: 4,
+          tags: ['warning'],
+        })
       } else {
-        await sendAlert(
-          { retailer: '✅ Cycles resumed', inStock: false, price: null, url: `Last cycle: ${lastCycleRef.timestamp!.toISOString()}` },
-          '✅ PS5 Tracker Recovered',
-        )
+        await sendNotification({
+          title: '✅ PS5 Tracker Recovered',
+          message: `Cycles resumed\nLast cycle: ${lastCycleRef.timestamp!.toISOString()}`,
+          priority: 3,
+          tags: ['white_check_mark'],
+        })
       }
       stalled = isStale // only flip after a successful send, so failures retry
     } catch (err) {
-      console.error('Watchdog sendAlert failed:', err instanceof Error ? err.message : String(err))
+      console.error('Watchdog notification failed:', err instanceof Error ? err.message : String(err))
     } finally {
       sending = false
     }

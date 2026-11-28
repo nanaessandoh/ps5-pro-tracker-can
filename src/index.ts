@@ -2,7 +2,8 @@ import 'dotenv/config'
 import { StockOrchestrator } from './checker.ts'
 import { closeBrowser } from './browser.ts'
 import { scheduleHeartbeat } from './heartbeat.ts'
-import { sendAlert } from './notify.ts'
+import { sendNotification } from './notify.ts'
+import { CycleStats } from './stats.ts'
 import { parsePollInterval } from './config.ts'
 import { startStallWatchdog } from './watchdog.ts'
 import { createShutdown } from './shutdown.ts'
@@ -32,16 +33,19 @@ try {
 }
 
 const checkers = [bestBuyChecker, walmartChecker, staplesChecker, ebGamesChecker, amazonChecker, costcoChecker]
-const orchestrator = new StockOrchestrator(checkers, PRICE_LIMIT)
+const stats = new CycleStats()
+const orchestrator = new StockOrchestrator(checkers, PRICE_LIMIT, stats)
 
 const lastCycleRef: { timestamp: Date | null } = { timestamp: null }
 
-scheduleHeartbeat(lastCycleRef)
+scheduleHeartbeat(lastCycleRef, stats)
 
-sendAlert(
-  { retailer: '🟢 Tracker Started', inStock: false, price: null, url: '' },
-  '🟢 PS5 Tracker Started'
-).catch(err => console.error('Startup notification failed:', err))
+sendNotification({
+  title: '🟢 PS5 Tracker Started',
+  message: `Checking ${checkers.length} retailers every ${Math.round(POLL_INTERVAL_MS / 1000)}s`,
+  priority: 3,
+  tags: ['green_circle'],
+}).catch(err => console.error('Startup notification failed:', err))
 
 async function runAndRecord(): Promise<void> {
   console.log(`[${new Date().toISOString()}] Running poll cycle...`)
@@ -67,10 +71,12 @@ const stopWatchdog = startStallWatchdog(lastCycleRef, { thresholdMs: STALL_THRES
 
 const shutdown = createShutdown({
   notify: async (reason) => {
-    await sendAlert(
-      { retailer: `🛑 Stopped: ${reason}`, inStock: false, price: null, url: '' },
-      '🛑 PS5 Tracker Stopped',
-    )
+    await sendNotification({
+      title: '🛑 PS5 Tracker Stopped',
+      message: `Reason: ${reason}\n\n${stats.summary(Date.now())}`,
+      priority: 4,
+      tags: ['stop_sign'],
+    })
   },
   cleanup: async () => {
     clearInterval(intervalId)

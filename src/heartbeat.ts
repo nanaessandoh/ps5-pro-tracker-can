@@ -1,7 +1,11 @@
 import cron from 'node-cron'
-import { sendAlert } from './notify.ts'
+import { sendNotification } from './notify.ts'
 
-export function scheduleHeartbeat(lastCycleRef: { timestamp: Date | null }): void {
+/** Daily 7AM (Toronto) liveness message with a summary of the last 24h. */
+export function scheduleHeartbeat(
+  lastCycleRef: { timestamp: Date | null },
+  stats?: { summary: (now: number) => string },
+): void {
   cron.schedule(
     '0 7 * * *',
     async () => {
@@ -9,18 +13,18 @@ export function scheduleHeartbeat(lastCycleRef: { timestamp: Date | null }): voi
         ? lastCycleRef.timestamp.toISOString()
         : 'no cycles yet'
 
+      const lines = [`Last cycle: ${lastSeen}`]
+      if (stats) lines.push('', stats.summary(Date.now()))
+
       try {
-        await sendAlert(
-          {
-            retailer: '✅ Tracker Heartbeat',
-            inStock: false,
-            price: null,
-            url: `Last cycle: ${lastSeen}`,
-          },
-          '✅ PS5 Tracker Alive'
-        )
+        await sendNotification({
+          title: '✅ PS5 Tracker Alive',
+          message: lines.join('\n'),
+          priority: 2,
+          tags: ['white_check_mark'],
+        })
       } catch (err) {
-        console.error('Heartbeat sendAlert failed:', err)
+        console.error('Heartbeat notification failed:', err)
       }
     },
     { timezone: 'America/Toronto' }

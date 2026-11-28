@@ -8,7 +8,15 @@ beforeEach(() => {
   vi.resetAllMocks()
 })
 
-it('schedules a cron job with timezone America/Toronto', async () => {
+async function fireHeartbeat(ref: { timestamp: Date | null }, stats?: { summary: (now: number) => string }) {
+  const cron = await import('node-cron')
+  const { scheduleHeartbeat } = await import('../src/heartbeat.ts')
+  scheduleHeartbeat(ref, stats)
+  const callback = vi.mocked(cron.schedule).mock.calls[0][1] as () => Promise<void>
+  await callback()
+}
+
+it('schedules a cron job at 7AM America/Toronto', async () => {
   const cron = await import('node-cron')
   const { scheduleHeartbeat } = await import('../src/heartbeat.ts')
   scheduleHeartbeat({ timestamp: null })
@@ -19,20 +27,28 @@ it('schedules a cron job with timezone America/Toronto', async () => {
   )
 })
 
-it('heartbeat callback calls sendAlert with inStock:false and heartbeat message', async () => {
-  const { sendAlert } = await import('../src/notify.ts')
-  const cron = await import('node-cron')
-  const { scheduleHeartbeat } = await import('../src/heartbeat.ts')
-  const ref = { timestamp: new Date('2026-11-28T10:00:00Z') }
-  scheduleHeartbeat(ref)
-  const callback = vi.mocked(cron.schedule).mock.calls[0][1] as () => void
-  callback()
-  expect(vi.mocked(sendAlert)).toHaveBeenCalledWith(
-    expect.objectContaining({
-      retailer: '✅ Tracker Heartbeat',
-      inStock: false,
-      url: expect.stringContaining('2026-11-28T10:00:00'),
-    }),
-    '✅ PS5 Tracker Alive'
-  )
+it('sends a non-urgent notification with last cycle time and the 24h summary', async () => {
+  const { sendNotification } = await import('../src/notify.ts')
+  const summary = vi.fn().mockReturnValue('Last 24h: 1440 cycles, avg 5.2s\nNo stock seen')
+  await fireHeartbeat({ timestamp: new Date('2026-11-28T10:00:00Z') }, { summary })
+  expect(summary).toHaveBeenCalledWith(expect.any(Number))
+  const n = vi.mocked(sendNotification).mock.calls[0][0]
+  expect(n.title).toBe('✅ PS5 Tracker Alive')
+  expect(n.message).toContain('Last cycle: 2026-11-28T10:00:00')
+  expect(n.message).toContain('Last 24h: 1440 cycles, avg 5.2s')
+  expect(n.message).toContain('No stock seen')
+  expect(n.priority).toBeLessThan(5)
+})
+
+it('still sends when no stats are provided and no cycles have run', async () => {
+  const { sendNotification } = await import('../src/notify.ts')
+  await fireHeartbeat({ timestamp: null })
+  expect(vi.mocked(sendNotification).mock.calls[0][0].message).toContain('no cycles yet')
+})
+
+it('does not throw when sending fails', async () => {
+  const { sendNotification } = await import('../src/notify.ts')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(sendNotification).mockRejectedValue(new Error('offline'))
+  await expect(fireHeartbeat({ timestamp: null })).resolves.toBeUndefined()
 })

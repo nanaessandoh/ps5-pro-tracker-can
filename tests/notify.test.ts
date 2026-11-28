@@ -87,3 +87,23 @@ it('sets a request timeout on the ntfy POST', async () => {
   await sendAlert({ retailer: 'X', inStock: true, price: 1, url: 'https://x.ca' })
   expect(vi.mocked(axios.post).mock.calls[0][2]).toMatchObject({ timeout: expect.any(Number) })
 })
+
+it('sendNotification publishes title/message with given priority and tags, default 3', async () => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendNotification } = await import('../src/notify.ts')
+  await sendNotification({ title: '✅ PS5 Tracker Alive', message: 'Last 24h: 1440 cycles', tags: ['white_check_mark'] })
+  expect(lastPayload()).toEqual({
+    topic: 'test-topic',
+    title: '✅ PS5 Tracker Alive',
+    message: 'Last 24h: 1440 cycles',
+    priority: 3,
+    tags: ['white_check_mark'],
+  })
+})
+
+it('sendNotification throws if NTFY_TOPIC is not set', async () => {
+  delete process.env.NTFY_TOPIC
+  const { sendNotification } = await import('../src/notify.ts')
+  await expect(sendNotification({ title: 't', message: 'm' })).rejects.toThrow('NTFY_TOPIC')
+})

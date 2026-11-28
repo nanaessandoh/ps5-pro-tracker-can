@@ -21,7 +21,7 @@ export const staplesChecker: RetailerChecker = {
       const html = await page.content()
       const { found, inStock, price } = parseProductJsonLd(html, 'PlayStation')
       if (!found) console.warn('[Staples CA] No product JSON-LD — likely bot-blocked, skipping this cycle')
-      return { retailer: 'Staples CA', inStock, price, url: URL }
+      return { retailer: 'Staples CA', inStock, price, url: URL, blocked: !found }
     } finally {
       await page.close()
     }

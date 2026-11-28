@@ -21,7 +21,7 @@ export const ebGamesChecker: RetailerChecker = {
       const html = await page.content()
       const { found, inStock, price } = parseProductJsonLd(html, 'PlayStation')
       if (!found) console.warn('[EB Games CA] No product JSON-LD — likely bot-blocked, skipping this cycle')
-      return { retailer: 'EB Games CA', inStock, price, url: URL }
+      return { retailer: 'EB Games CA', inStock, price, url: URL, blocked: !found }
     } finally {
       await page.close()
     }

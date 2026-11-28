@@ -7,11 +7,8 @@ import type { RetailerChecker, StockResult } from '../types.ts'
 
 const URL = 'https://www.amazon.ca/dp/B0FTMY4YZ2'
 
-const USER_AGENTS = [
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15',
-]
+// No User-Agent override: a header UA that differs from navigator.userAgent
+// (e.g. Safari UA on Chromium) is an easy bot signal. Stealth handles the UA.
 
 function parseAvailability(html: string): { inStock: boolean; price: number | null } {
   // Check #availability span text
@@ -46,19 +43,15 @@ export const amazonChecker: RetailerChecker = {
   async check(): Promise<StockResult> {
     const browser = await getBrowser()
     const page = await browser.newPage()
-    const ua = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)]
     try {
-      await page.setExtraHTTPHeaders({
-        'Accept-Language': 'en-CA,en;q=0.9',
-        'User-Agent': ua,
-      })
+      await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-CA,en;q=0.9' })
       await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
       const html = await page.content()
 
       // Bot-block detection: no productTitle means we got a redirect/challenge page
       if (!html.includes('productTitle') && !html.includes('availability')) {
         console.warn('[Amazon CA] Bot-blocked or redirect — skipping this cycle')
-        return { retailer: 'Amazon CA', inStock: false, price: null, url: URL }
+        return { retailer: 'Amazon CA', inStock: false, price: null, url: URL, blocked: true }
       }
 
       const { inStock, price } = parseAvailability(html)

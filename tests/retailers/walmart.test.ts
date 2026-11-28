@@ -79,3 +79,12 @@ it('parses JSON-LD delivered as an array', async () => {
   expect(result.inStock).toBe(true)
   expect(result.price).toBe(850)
 })
+
+it('flags blocked:true on bot-block and blocked falsy on a real page', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+  vi.mocked(axios.get).mockResolvedValue({ data: '<html><body>Loading...</body></html>' })
+  expect((await walmartChecker.check()).blocked).toBe(true)
+  vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/OutOfStock', 850) })
+  expect((await walmartChecker.check()).blocked).toBeFalsy()
+})

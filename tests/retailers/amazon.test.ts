@@ -74,3 +74,25 @@ it('returns price:null when no price element found', async () => {
   expect(result.inStock).toBe(true)
   expect(result.price).toBeNull()
 })
+
+it('flags blocked:true on bot-block and blocked falsy on a real page', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { getBrowser } = await import('../../src/browser.ts')
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser('<html><body>Robot check</body></html>') as any)
+  expect((await amazonChecker.check()).blocked).toBe(true)
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(makeHtml(false)) as any)
+  expect((await amazonChecker.check()).blocked).toBeFalsy()
+})
+
+it('does not override User-Agent (mismatch with navigator.userAgent is a bot signal)', async () => {
+  const browser = makeMockBrowser(makeHtml(true, '1029.99'))
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(browser as any)
+  const { amazonChecker } = await import('../../src/retailers/amazon.ts')
+  await amazonChecker.check()
+  const page = await browser.newPage.mock.results[0].value
+  for (const [headers] of page.setExtraHTTPHeaders.mock.calls) {
+    expect(Object.keys(headers).map((k: string) => k.toLowerCase())).not.toContain('user-agent')
+  }
+})

@@ -24,6 +24,6 @@ export const walmartChecker: RetailerChecker = {
 
     const { found, inStock, price } = parseProductJsonLd(String(response.data ?? ''), 'Pro')
     if (!found) console.warn('[Walmart CA] No product JSON-LD — likely bot-blocked, skipping this cycle')
-    return { retailer: 'Walmart CA', inStock, price, url: URL }
+    return { retailer: 'Walmart CA', inStock, price, url: URL, blocked: !found }
   },
 }

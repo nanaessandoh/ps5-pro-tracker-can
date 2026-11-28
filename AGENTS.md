@@ -24,6 +24,7 @@ src/
   watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
   shutdown.ts       — idempotent notify → cleanup → exit for signals and crashes
   healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)
+  stats.ts          — rolling 24h CycleStats; summary() feeds the daily heartbeat and stop message
   checker.ts        — StockOrchestrator class
   heartbeat.ts      — daily 7AM EST cron via node-cron
   index.ts          — entry point, polling loop, graceful shutdown

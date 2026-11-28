@@ -170,3 +170,15 @@ it('warns when neither URL has product JSON-LD (bot-block)', async () => {
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('[Costco CA]'))
   warn.mockRestore()
 })
+
+it('flags blocked:true only when no URL had product JSON-LD', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { getBrowser } = await import('../../src/browser.ts')
+  const { costcoChecker } = await import('../../src/retailers/costco.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser({}) as any)
+  expect((await costcoChecker.check()).blocked).toBe(true)
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser({
+    '4201007541': makeHtml('https://schema.org/OutOfStock', 1194.99, 'PlayStation 5 Pro Console Bundle'),
+  }) as any)
+  expect((await costcoChecker.check()).blocked).toBeFalsy()
+})

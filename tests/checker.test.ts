@@ -187,3 +187,52 @@ it('logs non-Error rejection reasons without crashing', async () => {
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Weird'), 'boom')
   warn.mockRestore()
 })
+
+function makeStatsSpy() {
+  return { recordCycle: vi.fn(), recordSkip: vi.fn(), recordResult: vi.fn(), recordAlert: vi.fn() }
+}
+
+it('records every outcome kind into stats', async () => {
+  const { sendAlert } = await import('../src/notify.ts')
+  vi.mocked(sendAlert).mockResolvedValue(undefined)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  const stats = makeStatsSpy()
+  const orch = new StockOrchestrator([
+    makeChecker('OK', makeResult({ inStock: false, price: null })),
+    makeChecker('Blocked', makeResult({ inStock: false, price: null, blocked: true })),
+    makeChecker('Stock', makeResult({ inStock: true, price: 999 })),
+    { name: 'Err', url: 'x', check: vi.fn().mockRejectedValue(new Error('timeout')) },
+  ], 1200, stats as any)
+  await orch.runCycle()
+  const outcomes = Object.fromEntries(stats.recordResult.mock.calls.map(([, name, o]) => [name, o]))
+  expect(outcomes).toEqual({
+    OK: { kind: 'ok' },
+    Blocked: { kind: 'blocked' },
+    Stock: { kind: 'inStock', price: 999 },
+    Err: { kind: 'error', message: 'timeout' },
+  })
+  expect(stats.recordAlert).toHaveBeenCalledWith(expect.any(Number), 'Stock', true)
+  expect(stats.recordCycle).toHaveBeenCalledOnce()
+  expect(stats.recordCycle.mock.calls[0][1]).toEqual(expect.any(Number))
+})
+
+it('records failed alerts and skipped cycles into stats', async () => {
+  const { sendAlert } = await import('../src/notify.ts')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(sendAlert).mockRejectedValue(new Error('ntfy down'))
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  const stats = makeStatsSpy()
+  let release!: (r: StockResult) => void
+  const slow: RetailerChecker = {
+    name: 'Slow', url: 'x',
+    check: vi.fn().mockImplementation(() => new Promise<StockResult>(r => { release = r })),
+  }
+  const orch = new StockOrchestrator([slow], 1200, stats as any)
+  const first = orch.runCycle()
+  await orch.runCycle()
+  release(makeResult({ inStock: true, price: 999 }))
+  await first
+  expect(stats.recordSkip).toHaveBeenCalledOnce()
+  expect(stats.recordAlert).toHaveBeenCalledWith(expect.any(Number), 'Slow', false)
+})

@@ -43,10 +43,11 @@ export const costcoChecker: RetailerChecker = {
     if (hit) {
       return { retailer: 'Costco CA', inStock: true, price: hit.price, url: hit.url }
     }
-    if (!results.some(r => r.found)) {
+    const blocked = !results.some(r => r.found)
+    if (blocked) {
       console.warn('[Costco CA] No product JSON-LD — likely bot-blocked, skipping this cycle')
     }
 
-    return { retailer: 'Costco CA', inStock: false, price: null, url: URLS[0] }
+    return { retailer: 'Costco CA', inStock: false, price: null, url: URLS[0], blocked }
   },
 }

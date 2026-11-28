@@ -89,3 +89,13 @@ it('parses http://schema.org/InStock availability variant', async () => {
   const result = await ebGamesChecker.check()
   expect(result.inStock).toBe(true)
 })
+
+it('flags blocked:true on bot-block and blocked falsy on a real page', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { getBrowser } = await import('../../src/browser.ts')
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser('<html><body>Just a moment...</body></html>') as any)
+  const { ebGamesChecker } = await import('../../src/retailers/ebgames.ts')
+  expect((await ebGamesChecker.check()).blocked).toBe(true)
+  vi.mocked(getBrowser).mockResolvedValue(makeMockBrowser(makeHtml('https://schema.org/OutOfStock', 1099.99)) as any)
+  expect((await ebGamesChecker.check()).blocked).toBeFalsy()
+})
