@@ -52,13 +52,33 @@ async function livePrice(): Promise<number | null> {
   }
 }
 
+// Best Buy's API takes ~10s to first byte on every call, so occasional slow
+// responses exceed the timeout. Retry once on timeout / network / 5xx errors;
+// 4xx means a real refusal and is not retried.
+function isTransient(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } })?.response?.status
+  if (typeof status === 'number') return status >= 500
+  return true
+}
+
+async function getAvailability() {
+  const opts = { timeout: 20000, headers: HEADERS }
+  try {
+    return await axios.get(AVAILABILITY_API, opts)
+  } catch (err) {
+    if (!isTransient(err)) throw err
+    console.warn('[Best Buy CA] Availability API failed, retrying once:', err instanceof Error ? err.message : String(err))
+    return await axios.get(AVAILABILITY_API, opts)
+  }
+}
+
 export const bestBuyChecker: RetailerChecker = {
   name: 'Best Buy CA',
   url: URL,
 
   async check(): Promise<StockResult> {
     const [availability, live] = await Promise.all([
-      axios.get(AVAILABILITY_API, { timeout: 20000, headers: HEADERS }),
+      getAvailability(),
       livePrice(),
     ])
 

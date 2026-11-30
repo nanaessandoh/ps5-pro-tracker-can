@@ -128,3 +128,45 @@ it('returns price:null when offers API fails and no env fallback is set', async 
   const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
   expect((await bestBuyChecker.check()).price).toBeNull()
 })
+
+it('retries the availability API once after a timeout', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const timeout = Object.assign(new Error('timeout of 20000ms exceeded'), { code: 'ECONNABORTED' })
+  let availabilityCalls = 0
+  vi.mocked(axios.get).mockImplementation(async (url: string) => {
+    if (url.includes('/offers')) return { data: [bbOffer()] }
+    if (availabilityCalls++ === 0) throw timeout
+    return inStockResponse
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(availabilityCalls).toBe(2)
+  expect(result.inStock).toBe(true)
+})
+
+it('throws when the availability API times out twice', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const timeout = Object.assign(new Error('timeout of 20000ms exceeded'), { code: 'ECONNABORTED' })
+  let availabilityCalls = 0
+  vi.mocked(axios.get).mockImplementation(async (url: string) => {
+    if (url.includes('/offers')) return { data: [bbOffer()] }
+    availabilityCalls++
+    throw timeout
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  await expect(bestBuyChecker.check()).rejects.toThrow('timeout')
+  expect(availabilityCalls).toBe(2)
+})
+
+it('does not retry the availability API on a 4xx response', async () => {
+  const forbidden = Object.assign(new Error('Request failed with status code 403'), { response: { status: 403 } })
+  let availabilityCalls = 0
+  vi.mocked(axios.get).mockImplementation(async (url: string) => {
+    if (url.includes('/offers')) return { data: [bbOffer()] }
+    availabilityCalls++
+    throw forbidden
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  await expect(bestBuyChecker.check()).rejects.toThrow('403')
+  expect(availabilityCalls).toBe(1)
+})
