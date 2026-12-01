@@ -107,7 +107,9 @@ To check the whole path with an item that is in stock (boots, under $150):
 ```bash
 AMAZON_ASINS=B0C87D6Q1T AMAZON_MAX_ITEM_PRICE=150 npm run amazon
 ```
-Expect `Detected` then `Dry Run Reached Checkout`. Close the window afterwards; nothing is ordered (closing the browser window stops the process with a `Stopped` notification).
+Expect `Detected` then `Dry Run Reached Checkout`. Stop it afterwards; nothing is ordered.
+
+**Stopping:** press Ctrl+C in the terminal, or Cmd+Q in the bot's Chrome window. On macOS Chrome keeps running after its last window closes, so closing the window alone does not stop the bot: it keeps watching and reopens a tab when it needs one. The `Stopped` notification fires when the process exits or Chrome quits.
 
 The dry run also checks the delivery postal code when `AMAZON_EXPECT_POSTAL` is set, so a typo there shows up as an `Attempt Failed` notification with reason `postal mismatch` during the dry-run check, before you arm.
 
@@ -131,7 +133,7 @@ rm ~/.ps5-amazon-purchased
 |---|---|---|
 | `🛒 Amazon Auto-Buy Started` | 3 | On startup. Shows mode (DRY RUN or ARMED), ASINs, interval and lock state. |
 | `🛒 Amazon Auto-Buy Alive` | 2 | Daily at 7:00 AM Toronto time, with a summary. |
-| `🛒 Amazon Auto-Buy Stopped` | 4 | Ctrl+C, `kill`, closing the terminal, closing the browser window, or a crash. Includes the reason and summary. |
+| `🛒 Amazon Auto-Buy Stopped` | 4 | Ctrl+C, `kill`, closing the terminal, quitting Chrome (Cmd+Q), or a crash. Includes the reason and summary. |
 | `🛒 Amazon Auto-Buy PS5 Pro Detected` | 5 | A watched ASIN is buyable at or under the price cap. |
 | `🛒 Amazon Auto-Buy ORDER PLACED` | 5 | Order confirmed. Lock is set to placed. |
 | `🛒 Amazon Auto-Buy Order Uncertain` | 5 | Place order was clicked but no confirmation was seen, or Buy Now itself placed the order. Lock is set. Check Your Orders. |
