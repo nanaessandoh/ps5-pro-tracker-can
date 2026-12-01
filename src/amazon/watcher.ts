@@ -23,7 +23,7 @@ const RATE_MAX = 3
 const LOGGED_OUT_MESSAGE = 'Amazon session signed out. Run `npm run amazon:login`, sign in, then restart.'
 
 type EventKind = 'check' | 'blocked' | 'error' | 'attempt'
-type Latch = 'loggedOut' | 'dryRunLatched' | 'locked'
+type Sticky = 'loggedOut' | 'dryRunLatched'
 type Fetched = { asin: string; state: ProductState } | { asin: string; error: unknown }
 
 const link = (asin: string) => `https://www.amazon.ca/dp/${asin}`
@@ -33,7 +33,9 @@ export class AmazonWatcher {
   private readonly deps: WatcherDeps
   private readonly now: () => number
   private running = false
-  private latch: Latch | null = null
+  // Sticky latches survive until restart; lockHeld mirrors the lock file and may come and go.
+  private sticky: Sticky | null = null
+  private lockHeld = false
   private backoff = false
   private delayMs: number
   private lockedNotified = false
@@ -54,7 +56,7 @@ export class AmazonWatcher {
   }
 
   status(): WatcherStatus {
-    return this.latch ?? (this.backoff ? 'backoff' : 'watching')
+    return this.lockHeld ? 'locked' : (this.sticky ?? (this.backoff ? 'backoff' : 'watching'))
   }
 
   async tick(): Promise<void> {
@@ -74,7 +76,7 @@ export class AmazonWatcher {
 
     const held = lock.read()
     if (held !== null) {
-      this.latch = 'locked'
+      this.lockHeld = true
       if (!this.lockedNotified) {
         this.lockedNotified = true
         await this.send({
@@ -85,8 +87,8 @@ export class AmazonWatcher {
       }
       return
     }
-    if (this.latch === 'locked') {
-      this.latch = null
+    if (this.lockHeld) {
+      this.lockHeld = false
       this.lockedNotified = false
     }
 
@@ -118,13 +120,13 @@ export class AmazonWatcher {
     await this.updateBackoff(blocked)
 
     if (loggedOut) {
-      this.latch = 'loggedOut'
+      this.sticky = 'loggedOut'
       if (!this.loggedOutNotified) {
         this.loggedOutNotified = true
         await this.send({ title: `${TITLE} Logged Out`, message: LOGGED_OUT_MESSAGE, priority: 5 })
       }
     }
-    if (this.latch === 'loggedOut' || this.latch === 'dryRunLatched') return
+    if (this.sticky !== null) return
 
     for (const f of fetched) {
       if ('error' in f || !isBuyable(f.state, f.asin, config.maxItemPrice)) continue
@@ -164,7 +166,8 @@ export class AmazonWatcher {
     this.record(t, 'attempt')
 
     const price = state.kind === 'ok' ? state.price : null
-    await this.send({
+    // Not awaited: purchase must start now, not after an ntfy round trip.
+    void this.send({
       title: `${TITLE} PS5 Pro Detected`,
       message: `${asin} buyable at $${price}\n${link(asin)}`,
       priority: 5,
@@ -183,7 +186,7 @@ export class AmazonWatcher {
   private async handleOutcome(o: PurchaseOutcome): Promise<void> {
     switch (o.kind) {
       case 'ordered':
-        this.latch = 'locked'
+        this.lockHeld = true
         this.lockedNotified = true
         await this.send({
           title: `${TITLE} ORDER PLACED`,
@@ -192,7 +195,7 @@ export class AmazonWatcher {
         })
         return
       case 'dryRun':
-        this.latch = 'dryRunLatched'
+        this.sticky = 'dryRunLatched'
         await this.send({
           title: `${TITLE} Dry Run Reached Checkout`,
           message: `${o.asin}: items $${o.summary.itemsSubtotal}, total $${o.summary.orderTotal}, postal ${o.summary.postalCode}. No order placed.`,
@@ -208,7 +211,7 @@ export class AmazonWatcher {
         })
         return
       case 'uncertain':
-        this.latch = 'locked'
+        this.lockHeld = true
         this.lockedNotified = true
         await this.send({
           title: `${TITLE} Order Uncertain`,

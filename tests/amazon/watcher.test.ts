@@ -285,6 +285,38 @@ describe('AmazonWatcher', () => {
     expect(s.w.status()).toBe('locked')
   })
 
+  it('dryRunLatched survives lock appearing then being deleted', async () => {
+    const s = setup({ config: { dryRun: true }, pages: { [A1]: BUYABLE_A1 }, outcome: { kind: 'dryRun', asin: A1, summary: SUMMARY } })
+    await s.w.tick()
+    s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+    await s.w.tick()
+    expect(s.w.status()).toBe('locked')
+    s.setLock(null)
+    await s.w.tick()
+    expect(s.w.status()).toBe('dryRunLatched')
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+  })
+
+  it('loggedOut survives lock appearing then being deleted', async () => {
+    const s = setup({ pages: { [A1]: LOGGEDOUT, [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+    await s.w.tick()
+    s.setLock(null)
+    await s.w.tick()
+    expect(s.w.status()).toBe('loggedOut')
+    expect(s.purchase).not.toHaveBeenCalled()
+  })
+
+  it('purchase starts even if the Detected notify never resolves', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 } })
+    s.notify.mockImplementationOnce(() => new Promise<void>(() => {}))
+    await s.w.tick()
+    expect(s.notify.mock.calls[0][0].title).toContain('Detected')
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+    expect(s.notify.mock.invocationCallOrder[0]).toBeLessThan(s.purchase.mock.invocationCallOrder[0])
+  })
+
   it('overlapping tick is skipped', async () => {
     const s = setup()
     let release!: (v: string) => void
