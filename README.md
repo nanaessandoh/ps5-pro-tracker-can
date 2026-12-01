@@ -107,7 +107,9 @@ To check the whole path with an item that is in stock (boots, under $150):
 ```bash
 AMAZON_ASINS=B0C87D6Q1T AMAZON_MAX_ITEM_PRICE=150 npm run amazon
 ```
-Expect `Detected` then `Dry Run Reached Checkout`. Close the window afterwards; nothing is ordered.
+Expect `Detected` then `Dry Run Reached Checkout`. Close the window afterwards; nothing is ordered (closing the browser window stops the process with a `Stopped` notification).
+
+The dry run also checks the delivery postal code when `AMAZON_EXPECT_POSTAL` is set, so a typo there shows up as an `Attempt Failed` notification with reason `postal mismatch` during the dry-run check, before you arm.
 
 **3. Arm**
 
@@ -129,15 +131,16 @@ rm ~/.ps5-amazon-purchased
 |---|---|---|
 | `🛒 Amazon Auto-Buy Started` | 3 | On startup. Shows mode (DRY RUN or ARMED), ASINs, interval and lock state. |
 | `🛒 Amazon Auto-Buy Alive` | 2 | Daily at 7:00 AM Toronto time, with a summary. |
-| `🛒 Amazon Auto-Buy Stopped` | 4 | Ctrl+C, `kill`, closing the terminal, or a crash. Includes the reason and summary. |
+| `🛒 Amazon Auto-Buy Stopped` | 4 | Ctrl+C, `kill`, closing the terminal, closing the browser window, or a crash. Includes the reason and summary. |
 | `🛒 Amazon Auto-Buy PS5 Pro Detected` | 5 | A watched ASIN is buyable at or under the price cap. |
 | `🛒 Amazon Auto-Buy ORDER PLACED` | 5 | Order confirmed. Lock is set to placed. |
-| `🛒 Amazon Auto-Buy Order Uncertain` | 5 | Place order was clicked but no confirmation was seen. Check Your Orders. |
+| `🛒 Amazon Auto-Buy Order Uncertain` | 5 | Place order was clicked but no confirmation was seen, or Buy Now itself placed the order. Lock is set. Check Your Orders. |
 | `🛒 Amazon Auto-Buy Finish By Hand` | 5 | Amazon showed a quick-checkout pop-up. Never clicked; finish the purchase yourself. |
 | `🛒 Amazon Auto-Buy Dry Run Reached Checkout` | 4 | Dry run got to a verified checkout page. Watching stops until restart. |
 | `🛒 Amazon Auto-Buy Attempt Failed` | 4 | A purchase attempt aborted before ordering. |
 | `🛒 Amazon Auto-Buy Locked` | 4 | Lock file present; not watching. |
-| `🛒 Amazon Auto-Buy Logged Out` | 5 | Session signed out. Run `npm run amazon:login`, then restart. |
+| `🛒 Amazon Auto-Buy Logged Out` | 4 | Session signed out. Run `npm run amazon:login`, then restart. |
+| `🛒 Amazon Auto-Buy Fetch Failing` | 4 | Every product fetch failed for 3 checks in a row (browser or network down). Sent once until a fetch succeeds again. |
 | `🛒 Amazon Auto-Buy Blocked` / `Recovered` | 4 / 3 | Bot-check page seen (polling backs off) / pages load normally again. |
 
 ## Development
