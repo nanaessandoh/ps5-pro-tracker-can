@@ -12,7 +12,7 @@ Guidelines for AI agents working in this repository.
 
 ## Architecture
 
-Amazon CA is intentionally not tracked (constant bot-check pages; covered externally by Keepa + auto-buy). Do not re-add it.
+Amazon.ca is handled only by the separate auto-buy process in `src/amazon/` (`npm run amazon`). Never add Amazon to the stock tracker (`src/index.ts`, `src/retailers/`).
 
 Each retailer is an independent module implementing `RetailerChecker` (`src/types.ts`). The orchestrator (`src/checker.ts`) runs all checkers concurrently with `Promise.allSettled`, tracks per-retailer state, and fires `sendAlert` only on out-of-stock → in-stock transitions at price ≤ `priceLimit`. A failed `sendAlert` is logged and retried next cycle; it never aborts the cycle. `runCycle()` returns `false` and skips if the previous cycle is still running. Every outcome (ok / inStock / blocked / error, alerts, skips, durations) is recorded into `CycleStats`.
 
@@ -36,6 +36,14 @@ src/
     staples.ts      — Playwright, JSON-LD parsing
     ebgames.ts      — Playwright, JSON-LD parsing
     costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
+  amazon/           — separate auto-buy process (own entry point)
+    index.ts        — entry point: config, session, tick loop (setTimeout + backoff delay), notifications, shutdown
+    config.ts       — parseAmazonConfig (AMAZON_* env validation)
+    parse.ts        — product page and checkout summary parsing
+    lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
+    buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
+    session.ts      — Playwright persistent Chrome profile + checkout driver
+    watcher.ts      — AmazonWatcher: polling, backoff, rate limit, lock handling, notifications
 ```
 
 ## Development Rules
@@ -48,6 +56,10 @@ src/
 - **Status messages**: use `sendNotification` with priority < 5. Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
+- **Amazon: dry run never orders**: never click Place order in dry run.
+- **Amazon: no 1-Click**: never click inside the quick-checkout pop-up or any 1-Click button; report `popup` and let the owner finish by hand.
+- **Amazon: no challenge bypass**: never click through challenge or sign-in pages; back off or notify instead.
+- **Amazon: lock first**: the one-order lock must be written (synchronously) before Place order is clicked.
 - **Imports**: use `.ts` extensions on all local imports (required by `allowImportingTsExtensions`).
 
 ## Testing

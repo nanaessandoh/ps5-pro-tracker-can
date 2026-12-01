@@ -1,0 +1,349 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const never = () => new Promise<never>(() => {})
+
+interface LocatorOpts {
+  count?: Record<string, number>
+  attrs?: Record<string, string | null>
+}
+
+function makePage(o: LocatorOpts = {}) {
+  const clicks: string[] = []
+  const locator = (sel: string) => {
+    const l: Record<string, unknown> = {
+      first: () => l,
+      count: async () => o.count?.[sel] ?? (sel === '#buy-now-button' ? 1 : 0),
+      getAttribute: async (name: string) => o.attrs?.[name] ?? null,
+      click: vi.fn(async () => { clicks.push(sel) }),
+      waitFor: vi.fn(async () => {}),
+    }
+    return l
+  }
+  return {
+    clicks,
+    goto: vi.fn(async () => null),
+    content: vi.fn(async () => '<html>page</html>'),
+    url: vi.fn(() => 'https://www.amazon.ca/dp/X'),
+    isClosed: vi.fn(() => false),
+    locator: vi.fn(locator),
+    waitForURL: vi.fn((_re: RegExp, _o?: unknown): Promise<void> => never()),
+    waitForSelector: vi.fn((_s: string, _o?: unknown): Promise<unknown> => never()),
+  }
+}
+
+let page: ReturnType<typeof makePage>
+const request = { get: vi.fn() }
+const context = {
+  pages: vi.fn(() => [page]),
+  newPage: vi.fn(async () => page),
+  request,
+  close: vi.fn(async () => {}),
+  on: vi.fn((_e: string, _cb: () => void) => context),
+}
+const launchPersistentContext = vi.fn(async (..._a: unknown[]) => context)
+
+vi.mock('playwright', () => ({ chromium: { launchPersistentContext: (...a: unknown[]) => launchPersistentContext(...a) } }))
+
+import { openSession, productUrl, PROFILE_DIR } from '../../src/amazon/session.ts'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.useRealTimers()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  page = makePage()
+  request.get.mockResolvedValue({ text: async () => '<body>ok</body>' })
+})
+
+describe('openSession', () => {
+  it('launches persistent real Chrome with signal handling disabled', async () => {
+    await openSession('/tmp/profile')
+    expect(launchPersistentContext).toHaveBeenCalledWith(
+      '/tmp/profile',
+      expect.objectContaining({
+        channel: 'chrome', headless: false, viewport: null,
+        handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+      }),
+    )
+  })
+
+  it('defaults to PROFILE_DIR and builds product urls', async () => {
+    await openSession()
+    expect(launchPersistentContext.mock.calls[0]![0]).toBe(PROFILE_DIR)
+    expect(productUrl('B0DGYL8TDZ')).toBe('https://www.amazon.ca/dp/B0DGYL8TDZ?th=1&psc=1&language=en_CA')
+  })
+
+  it('fetchProduct uses request.get with timeout 8000 and returns body', async () => {
+    const s = await openSession('/tmp/p')
+    const body = await s.fetchProduct('B0DGYL8TDZ')
+    expect(request.get).toHaveBeenCalledWith(
+      productUrl('B0DGYL8TDZ'),
+      expect.objectContaining({
+        timeout: 8000,
+        headers: expect.objectContaining({ 'Accept-Language': 'en-CA,en;q=0.9' }),
+      }),
+    )
+    expect(body).toBe('<body>ok</body>')
+  })
+
+  it('fetchProduct returns body even on non-2xx', async () => {
+    request.get.mockResolvedValue({ text: async () => 'captcha' })
+    const s = await openSession('/tmp/p')
+    expect(await s.fetchProduct('A')).toBe('captcha')
+  })
+
+  it('close closes the context', async () => {
+    const s = await openSession('/tmp/p')
+    await s.close()
+    expect(context.close).toHaveBeenCalled()
+  })
+})
+
+describe('closed browser', () => {
+  it('onClose fires the callback when the context closes', async () => {
+    const s = await openSession('/tmp/p')
+    const cb = vi.fn()
+    s.onClose(cb)
+    const handlers = context.on.mock.calls.filter(c => c[0] === 'close').map(c => c[1])
+    expect(handlers.length).toBeGreaterThan(0)
+    for (const h of handlers) h()
+    expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('driver opens a fresh page when the current one was closed', async () => {
+    const s = await openSession('/tmp/p')
+    const old = page
+    old.isClosed.mockReturnValue(true)
+    const fresh = makePage()
+    context.newPage.mockResolvedValueOnce(fresh)
+    await s.driver.openProduct('B0DGYL8TDZ')
+    expect(context.newPage).toHaveBeenCalledTimes(1)
+    expect(fresh.goto).toHaveBeenCalledTimes(1)
+    expect(old.goto).not.toHaveBeenCalled()
+    // later steps keep using the fresh page
+    await s.driver.checkoutHtml()
+    expect(fresh.content).toHaveBeenCalledTimes(2)
+    expect(context.newPage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('driver.openProduct', () => {
+  it('goto with domcontentloaded + timeout then returns content', async () => {
+    const s = await openSession('/tmp/p')
+    const html = await s.driver.openProduct('B0DGYL8TDZ')
+    expect(page.goto).toHaveBeenCalledWith(
+      productUrl('B0DGYL8TDZ'),
+      expect.objectContaining({ waitUntil: 'domcontentloaded', timeout: 15000 }),
+    )
+    expect(html).toBe('<html>page</html>')
+  })
+})
+
+describe('driver.clickBuyNow', () => {
+  it("returns 'popup' when the iframe selector resolves first", async () => {
+    page.waitForSelector.mockResolvedValue({})
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('popup')
+    expect(page.clicks).toEqual(['#buy-now-button'])
+  })
+
+  it("returns 'checkout' / 'signin' by URL branch", async () => {
+    page.waitForURL.mockImplementation((re: RegExp) =>
+      re.source.includes('checkout') ? Promise.resolve() : never())
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('checkout')
+
+    page = makePage()
+    page.waitForURL.mockImplementation((re: RegExp) =>
+      re.source.includes('signin') ? Promise.resolve() : never())
+    const s2 = await openSession('/tmp/p')
+    expect(await s2.driver.clickBuyNow()).toBe('signin')
+  })
+
+  it.each([
+    'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html',
+    'https://www.amazon.ca/thankyou?orderId=1',
+  ])("routes a thank-you URL (%s) to 'checkout' so the buyer inspects it", async (url) => {
+    page.waitForURL.mockImplementation((re: RegExp) => (re.test(url) && !re.source.includes('signin') ? Promise.resolve() : never()))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('checkout')
+  })
+
+  it('currentUrl returns the page url', async () => {
+    page.url.mockReturnValue('https://www.amazon.ca/checkout/p/p-1/spc')
+    const s = await openSession('/tmp/p')
+    expect(s.driver.currentUrl()).toBe('https://www.amazon.ca/checkout/p/p-1/spc')
+  })
+
+  it("returns 'unknown' with no unhandled rejection when all branches reject", async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    page.waitForURL.mockRejectedValue(new Error('timeout'))
+    page.waitForSelector.mockRejectedValue(new Error('timeout'))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    await new Promise(r => setTimeout(r, 20))
+    process.off('unhandledRejection', unhandled)
+    expect(unhandled).not.toHaveBeenCalled()
+  })
+
+  it("returns 'unknown' after 20s when no branch ever settles", async () => {
+    vi.useFakeTimers()
+    const s = await openSession('/tmp/p')
+    const p = s.driver.clickBuyNow()
+    await vi.advanceTimersByTimeAsync(20001)
+    expect(await p).toBe('unknown')
+  })
+
+  it("refuses to click a 1-Click button (value text)", async () => {
+    page = makePage({ attrs: { value: 'Buy with 1-Click' } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it("refuses when aria-label says 1-Click", async () => {
+    page = makePage({ attrs: { 'aria-label': 'Buy now with 1-Click' } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it("refuses when #one-click-button is present", async () => {
+    page = makePage({ count: { '#buy-now-button': 1, '#one-click-button': 1 } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it("returns 'unknown' without clicking when there is no Buy Now button", async () => {
+    page = makePage({ count: { '#buy-now-button': 0 } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it("returns 'unknown' when the click itself fails", async () => {
+    page.locator = vi.fn((sel: string) => {
+      const l: Record<string, unknown> = {
+        first: () => l, count: async () => (sel === '#buy-now-button' ? 1 : 0), getAttribute: async () => null,
+        click: async () => { throw new Error('click failed') },
+      }
+      return l
+    }) as never
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+  })
+})
+
+describe('driver.checkoutHtml / clickPlaceOrder / waitForConfirmation', () => {
+  it('checkoutHtml waits for subtotals (15s) then returns content', async () => {
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.checkoutHtml()).toBe('<html>page</html>')
+    const l = page.locator.mock.results[0]!.value as { waitFor: ReturnType<typeof vi.fn> }
+    expect(page.locator).toHaveBeenCalledWith('#subtotals, [data-shimmer-target="ordertotals-amount"]')
+    expect(l.waitFor).toHaveBeenCalledWith(expect.objectContaining({ timeout: 15000 }))
+  })
+
+  it('clickPlaceOrder clicks once and propagates failure without retry', async () => {
+    const click = vi.fn(async () => { throw new Error('boom') })
+    page.locator = vi.fn(() => ({ first: () => ({ click }) })) as never
+    const s = await openSession('/tmp/p')
+    await expect(s.driver.clickPlaceOrder()).rejects.toThrow('boom')
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(page.locator).toHaveBeenCalledWith('#submitOrderButtonId, #placeOrder')
+  })
+
+  it('clickPlaceOrder clicks with 10s timeout', async () => {
+    const click = vi.fn(async () => {})
+    page.locator = vi.fn(() => ({ first: () => ({ click }) })) as never
+    const s = await openSession('/tmp/p')
+    await s.driver.clickPlaceOrder()
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(click).toHaveBeenCalledWith(expect.objectContaining({ timeout: 10000 }))
+  })
+
+  it('waitForConfirmation returns html + url on thankyou', async () => {
+    page.waitForURL.mockResolvedValue(undefined)
+    page.url.mockReturnValue('https://www.amazon.ca/gp/buy/thankyou/handlers/display.html')
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.waitForConfirmation(5000)).toEqual({
+      html: '<html>page</html>',
+      url: 'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html',
+    })
+    expect(page.waitForURL).toHaveBeenCalledWith(/thankyou/, expect.objectContaining({ timeout: 5000 }))
+  })
+
+  it('waitForConfirmation returns null on timeout', async () => {
+    page.waitForURL.mockRejectedValue(new Error('timeout'))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.waitForConfirmation(100)).toBeNull()
+  })
+})
+
+describe('time boxes and fail-closed guard', () => {
+  it('getAttribute throwing refuses to click', async () => {
+    page.locator = vi.fn((sel: string) => {
+      const l: Record<string, unknown> = {
+        first: () => l,
+        count: async () => (sel === '#buy-now-button' ? 1 : 0),
+        getAttribute: async () => { throw new Error('attr timeout') },
+        click: vi.fn(async () => { page.clicks.push(sel) }),
+      }
+      return l
+    }) as never
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it('absent aria-label (null) with clean value still clicks', async () => {
+    page = makePage({ attrs: { value: 'Buy Now' } })
+    page.waitForSelector.mockResolvedValue({})
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('popup')
+    expect(page.clicks).toEqual(['#buy-now-button'])
+  })
+
+  it('never-resolving Place order click rejects at its box', async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => ({ first: () => ({ click: () => never() }) })) as never
+    const s = await openSession('/tmp/p')
+    const r = expect(s.driver.clickPlaceOrder()).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(12001)
+    await r
+  })
+
+  it('never-resolving goto rejects openProduct at its box', async () => {
+    vi.useFakeTimers()
+    page.goto.mockImplementation(() => never())
+    const s = await openSession('/tmp/p')
+    const r = expect(s.driver.openProduct('A')).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(20001)
+    await r
+  })
+
+  it("never-resolving count gives 'unknown' without clicking", async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => {
+      const l: Record<string, unknown> = {
+        first: () => l, count: () => never(), getAttribute: async () => null,
+        click: vi.fn(async () => { page.clicks.push('x') }),
+      }
+      return l
+    }) as never
+    const s = await openSession('/tmp/p')
+    const p = s.driver.clickBuyNow()
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(await p).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it('never-resolving waitFor in checkoutHtml still settles with content', async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => ({ first: () => ({ waitFor: () => never() }) })) as never
+    const s = await openSession('/tmp/p')
+    const p = s.driver.checkoutHtml()
+    await vi.advanceTimersByTimeAsync(17001)
+    expect(await p).toBe('<html>page</html>')
+  })
+})

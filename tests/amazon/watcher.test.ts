@@ -1,0 +1,410 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { AmazonWatcher, type WatcherDeps } from '../../src/amazon/watcher.ts'
+import type { AmazonConfig } from '../../src/amazon/config.ts'
+import type { Lock, LockState } from '../../src/amazon/lock.ts'
+import type { PurchaseOutcome } from '../../src/amazon/buyer.ts'
+import type { Notification } from '../../src/notify.ts'
+
+const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
+const A1 = 'B0DGYL8TDZ'
+const A2 = 'B0FTMY4YZ2'
+const BUYABLE_A1 = fx('product-instock.html')
+const BUYABLE_A2 = BUYABLE_A1.replaceAll(A1, A2)
+const OOS = fx('product-oos-thirdparty.html')
+const BLOCKED = fx('product-blocked.html')
+const LOGGEDOUT = fx('product-loggedout.html')
+const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, sellerIds: ['A3DWYIK6Y9EEQB'] }
+
+const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+
+function setup(over: {
+  config?: Partial<AmazonConfig>
+  pages?: Record<string, string | Error>
+  outcome?: PurchaseOutcome | Error
+  lock?: LockState | null
+  notifyFails?: boolean
+} = {}) {
+  const pages: Record<string, string | Error> = { [A1]: OOS, [A2]: OOS, ...over.pages }
+  let lockState: LockState | null = over.lock ?? null
+  const lock: Lock = {
+    read: () => lockState,
+    writePending: vi.fn(),
+    markPlaced: vi.fn(),
+  }
+  const fetchProduct = vi.fn(async (asin: string) => {
+    const p = pages[asin]
+    if (p instanceof Error) throw p
+    return p
+  })
+  const purchase = vi.fn(async (asin: string): Promise<PurchaseOutcome> => {
+    const o = over.outcome ?? { kind: 'aborted', asin, reason: 'test' }
+    if (o instanceof Error) throw o
+    if (o.kind === 'ordered' || o.kind === 'uncertain') {
+      lockState = { state: o.kind === 'ordered' ? 'placed' : 'pending', at: 'x', asin, orderId: null }
+    }
+    return o
+  })
+  const notified: Notification[] = []
+  const notify = vi.fn(async (n: Notification) => {
+    notified.push(n)
+    if (over.notifyFails) throw new Error('ntfy down')
+  })
+  let t = 1_000_000
+  const clock = { advance: (ms: number) => { t += ms } }
+  const deps: WatcherDeps = {
+    config: { ...baseConfig, ...over.config },
+    fetchProduct, purchase, lock, notify,
+    now: () => t,
+  }
+  const w = new AmazonWatcher(deps)
+  const titles = () => notified.map((n) => n.title)
+  return { w, fetchProduct, purchase, notify, notified, titles, pages, clock, setLock: (s: LockState | null) => { lockState = s } }
+}
+
+describe('AmazonWatcher', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('out of stock: fetches both ASINs, no purchase', async () => {
+    const s = setup()
+    await s.w.tick()
+    expect(s.fetchProduct).toHaveBeenCalledTimes(2)
+    expect(s.purchase).not.toHaveBeenCalled()
+    expect(s.notified).toEqual([])
+    expect(s.w.status()).toBe('watching')
+    expect(s.w.nextDelayMs()).toBe(10000)
+  })
+
+  it('buyable: detected notify (p5, link) then purchase once', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 } })
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+    expect(s.purchase).toHaveBeenCalledWith(A1)
+    const n = s.notified[0]
+    expect(n.title).toBe('🛒 Amazon Auto-Buy PS5 Pro Detected')
+    expect(n.priority).toBe(5)
+    expect(n.click).toBe(`https://www.amazon.ca/dp/${A1}`)
+    expect(n.message).toContain('1099.99')
+    expect(n.message).toContain(`https://www.amazon.ca/dp/${A1}`)
+  })
+
+  it('both ASINs buyable in same tick: one purchase, first in config order', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1, [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+    expect(s.purchase).toHaveBeenCalledWith(A1)
+  })
+
+  it('config order wins over fetch order', async () => {
+    const s = setup({ config: { asins: [A2, A1] }, pages: { [A1]: BUYABLE_A1, [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledWith(A2)
+  })
+
+  it('max 3 purchases per 10 min, one rate-limit warn per tick', async () => {
+    const warn = vi.mocked(console.warn)
+    const s = setup({ pages: { [A1]: BUYABLE_A1 } })
+    for (let i = 0; i < 4; i++) {
+      await s.w.tick()
+      s.clock.advance(60_000)
+    }
+    expect(s.purchase).toHaveBeenCalledTimes(3)
+    expect(s.titles().filter((t) => t.includes('Detected'))).toHaveLength(3)
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('rate limited'))).toHaveLength(1)
+    // window rolls: 10 min after first call, a slot frees
+    s.clock.advance(6 * 60_000)
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledTimes(4)
+  })
+
+  it('blocked: backoff doubles to 300000 cap, one notify; clean tick resets and notifies recovered', async () => {
+    const s = setup({ pages: { [A1]: BLOCKED } })
+    const delays: number[] = []
+    for (let i = 0; i < 7; i++) {
+      await s.w.tick()
+      delays.push(s.w.nextDelayMs())
+    }
+    expect(delays).toEqual([20000, 40000, 80000, 160000, 300000, 300000, 300000])
+    expect(s.w.status()).toBe('backoff')
+    expect(s.titles()).toEqual(['🛒 Amazon Auto-Buy Blocked'])
+    expect(s.notified[0].priority).toBe(4)
+
+    s.pages[A1] = OOS
+    await s.w.tick()
+    expect(s.w.nextDelayMs()).toBe(10000)
+    expect(s.w.status()).toBe('watching')
+    expect(s.titles()).toEqual(['🛒 Amazon Auto-Buy Blocked', '🛒 Amazon Auto-Buy Recovered'])
+    expect(s.notified[1].priority).toBe(3)
+
+    await s.w.tick()
+    expect(s.titles()).toHaveLength(2)
+  })
+
+  it('a new block episode notifies again', async () => {
+    const s = setup({ pages: { [A1]: BLOCKED } })
+    await s.w.tick()
+    s.pages[A1] = OOS
+    await s.w.tick()
+    s.pages[A1] = BLOCKED
+    await s.w.tick()
+    expect(s.titles().filter((t) => t.endsWith('Blocked'))).toHaveLength(2)
+  })
+
+  it('logged out: one notify, never purchases afterwards even if buyable', async () => {
+    const s = setup({ pages: { [A1]: LOGGEDOUT, [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    expect(s.w.status()).toBe('loggedOut')
+    s.pages[A1] = BUYABLE_A1
+    await s.w.tick()
+    await s.w.tick()
+    expect(s.purchase).not.toHaveBeenCalled()
+    expect(s.fetchProduct).toHaveBeenCalledTimes(6)
+    expect(s.notified).toHaveLength(1)
+    expect(s.notified[0].title).toBe('🛒 Amazon Auto-Buy Logged Out')
+    expect(s.notified[0].priority).toBe(4)
+    expect(s.notified[0].message).toBe('Amazon session signed out. Run `npm run amazon:login`, sign in, then restart.')
+  })
+
+  it('pending lock at start: no fetch, no purchase, one locked notify', async () => {
+    const s = setup({ lock: { state: 'pending', at: 't', asin: A1, orderId: null }, pages: { [A1]: BUYABLE_A1 } })
+    await s.w.tick()
+    await s.w.tick()
+    expect(s.w.status()).toBe('locked')
+    expect(s.fetchProduct).not.toHaveBeenCalled()
+    expect(s.purchase).not.toHaveBeenCalled()
+    expect(s.notified).toHaveLength(1)
+    expect(s.notified[0].title).toBe('🛒 Amazon Auto-Buy Locked')
+    expect(s.notified[0].priority).toBe(4)
+    expect(s.notified[0].message).toContain('pending')
+  })
+
+  it('locked message includes order id when placed', async () => {
+    const s = setup({ lock: { state: 'placed', at: 't', asin: A1, orderId: '123-456' } })
+    await s.w.tick()
+    expect(s.notified[0].message).toContain('123-456')
+  })
+
+  it('deleting the lock re-arms a locked watcher', async () => {
+    const s = setup({ lock: { state: 'pending', at: 't', asin: A1, orderId: null }, pages: { [A1]: BUYABLE_A1 } })
+    await s.w.tick()
+    s.setLock(null)
+    await s.w.tick()
+    expect(s.w.status()).toBe('watching')
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+  })
+
+  it('ordered: locked, later ticks do nothing, ORDER PLACED p5', async () => {
+    const s = setup({
+      pages: { [A1]: BUYABLE_A1 },
+      outcome: { kind: 'ordered', asin: A1, orderId: '111-222', summary: SUMMARY },
+    })
+    await s.w.tick()
+    expect(s.w.status()).toBe('locked')
+    const placed = s.notified.find((n) => n.title === '🛒 Amazon Auto-Buy ORDER PLACED')!
+    expect(placed.priority).toBe(5)
+    expect(placed.message).toContain('111-222')
+    expect(placed.message).toContain('1099.99')
+    expect(placed.message).toContain('1243.99')
+    s.fetchProduct.mockClear()
+    await s.w.tick()
+    await s.w.tick()
+    expect(s.fetchProduct).not.toHaveBeenCalled()
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+  })
+
+  it('dryRun outcome: latched, no further purchase calls, still fetches', async () => {
+    const s = setup({
+      config: { dryRun: true },
+      pages: { [A1]: BUYABLE_A1 },
+      outcome: { kind: 'dryRun', asin: A1, summary: SUMMARY },
+    })
+    await s.w.tick()
+    expect(s.w.status()).toBe('dryRunLatched')
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Dry Run Reached Checkout')!
+    expect(n.priority).toBe(4)
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+    expect(s.fetchProduct).toHaveBeenCalledTimes(4)
+  })
+
+  it('uncertain: locked, p5, tells how to re-arm', async () => {
+    const s = setup({
+      pages: { [A1]: BUYABLE_A1 },
+      outcome: { kind: 'uncertain', asin: A1, reason: 'no confirmation' },
+    })
+    await s.w.tick()
+    expect(s.w.status()).toBe('locked')
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Order Uncertain')!
+    expect(n.priority).toBe(5)
+    expect(n.message).toContain('check Your Orders; delete ~/.ps5-amazon-purchased to re-arm')
+  })
+
+  it('popup: Finish By Hand p5 with link, keeps watching', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: { kind: 'popup', asin: A1 } })
+    await s.w.tick()
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Finish By Hand')!
+    expect(n.priority).toBe(5)
+    expect(n.click).toBe(`https://www.amazon.ca/dp/${A1}`)
+    expect(s.w.status()).toBe('watching')
+  })
+
+  it('aborted: Attempt Failed p4 with reason', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: { kind: 'aborted', asin: A1, reason: 'postal mismatch' } })
+    await s.w.tick()
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Attempt Failed')!
+    expect(n.priority).toBe(4)
+    expect(n.message).toContain('postal mismatch')
+    expect(s.w.status()).toBe('watching')
+  })
+
+  it('purchase throwing is treated as aborted; tick does not throw', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: new Error('browser died') })
+    await expect(s.w.tick()).resolves.toEqual({ ok: true })
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Attempt Failed')!
+    expect(n.message).toContain('browser died')
+  })
+
+  it('fetch rejection counts as error, tick continues with other ASIN', async () => {
+    const s = setup({ pages: { [A1]: new Error('timeout'), [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    expect(s.purchase).toHaveBeenCalledWith(A2)
+    expect(s.w.summary(1_000_000)).toContain('errors: 1')
+  })
+
+  describe('every fetch failing', () => {
+    const down = () => ({ [A1]: new Error('Target page, context or browser has been closed'), [A2]: new Error('closed') })
+    const FAILING = '🛒 Amazon Auto-Buy Fetch Failing'
+
+    it('tick reports ok:false and does not count as a check', async () => {
+      const s = setup({ pages: down() })
+      expect(await s.w.tick()).toEqual({ ok: false })
+      expect(s.w.summary(1_000_000)).toContain('last check: none yet')
+    })
+
+    it('partial failure and lock-held ticks are ok', async () => {
+      const s = setup({ pages: { [A1]: new Error('timeout') } })
+      expect(await s.w.tick()).toEqual({ ok: true })
+      s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+      expect(await s.w.tick()).toEqual({ ok: true })
+    })
+
+    it('does not reset backoff or send Recovered', async () => {
+      const s = setup({ pages: { [A1]: BLOCKED } })
+      await s.w.tick()
+      const delay = s.w.nextDelayMs()
+      Object.assign(s.pages, down())
+      await s.w.tick()
+      expect(s.w.status()).toBe('backoff')
+      expect(s.w.nextDelayMs()).toBe(delay)
+      expect(s.titles()).not.toContain('🛒 Amazon Auto-Buy Recovered')
+    })
+
+    it('notifies once (p4) after 3 failing ticks in a row; any success resets the episode', async () => {
+      const s = setup({ pages: down() })
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles()).not.toContain(FAILING)
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(1)
+      expect(s.notified.find((n) => n.title === FAILING)!.priority).toBe(4)
+
+      s.pages[A1] = OOS
+      expect(await s.w.tick()).toEqual({ ok: true })
+      Object.assign(s.pages, down())
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(1)
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(2)
+    })
+  })
+
+  it('notify rejection does not throw from tick', async () => {
+    const s = setup({
+      pages: { [A1]: BUYABLE_A1 },
+      outcome: { kind: 'ordered', asin: A1, orderId: '1', summary: SUMMARY },
+      notifyFails: true,
+    })
+    await expect(s.w.tick()).resolves.toEqual({ ok: true })
+    expect(s.w.status()).toBe('locked')
+  })
+
+  it('dryRunLatched survives lock appearing then being deleted', async () => {
+    const s = setup({ config: { dryRun: true }, pages: { [A1]: BUYABLE_A1 }, outcome: { kind: 'dryRun', asin: A1, summary: SUMMARY } })
+    await s.w.tick()
+    s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+    await s.w.tick()
+    expect(s.w.status()).toBe('locked')
+    s.setLock(null)
+    await s.w.tick()
+    expect(s.w.status()).toBe('dryRunLatched')
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+  })
+
+  it('loggedOut survives lock appearing then being deleted', async () => {
+    const s = setup({ pages: { [A1]: LOGGEDOUT, [A2]: BUYABLE_A2 } })
+    await s.w.tick()
+    s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+    await s.w.tick()
+    s.setLock(null)
+    await s.w.tick()
+    expect(s.w.status()).toBe('loggedOut')
+    expect(s.purchase).not.toHaveBeenCalled()
+  })
+
+  it('purchase starts even if the Detected notify never resolves', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 } })
+    s.notify.mockImplementationOnce(() => new Promise<void>(() => {}))
+    await s.w.tick()
+    expect(s.notify.mock.calls[0][0].title).toContain('Detected')
+    expect(s.purchase).toHaveBeenCalledTimes(1)
+    expect(s.notify.mock.invocationCallOrder[0]).toBeLessThan(s.purchase.mock.invocationCallOrder[0])
+  })
+
+  it('overlapping tick is skipped', async () => {
+    const s = setup()
+    let release!: (v: string) => void
+    s.fetchProduct.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+    const first = s.w.tick()
+    await s.w.tick()
+    expect(s.fetchProduct).toHaveBeenCalledTimes(2) // only first tick's two fetches
+    release(OOS)
+    await first
+  })
+
+  it('summary: 24h window, mode, status, counts, lock state', async () => {
+    const s = setup({ config: { dryRun: true }, pages: { [A1]: BLOCKED } })
+    expect(s.w.summary(1_000_000)).toContain('last check: none yet')
+    await s.w.tick()
+    const text = s.w.summary(1_000_000)
+    expect(text).toContain('DRY RUN')
+    expect(text).toContain('status: backoff')
+    expect(text).toContain('checks: 2')
+    expect(text).toContain('blocked: 1')
+    expect(text).toContain('errors: 0')
+    expect(text).toContain('purchase attempts: 0')
+    expect(text).toContain('lock: none')
+    expect(text).toContain(new Date(1_000_000).toISOString())
+    // everything older than 24h is pruned
+    const later = s.w.summary(1_000_000 + 24 * 3600_000 + 1)
+    expect(later).toContain('checks: 0')
+    expect(later).toContain('blocked: 0')
+  })
+
+  it('summary shows armed mode, attempts and placed lock', async () => {
+    const s = setup({
+      pages: { [A1]: BUYABLE_A1 },
+      outcome: { kind: 'ordered', asin: A1, orderId: '9-9', summary: SUMMARY },
+    })
+    await s.w.tick()
+    const text = s.w.summary(1_000_000)
+    expect(text).toContain('ARMED')
+    expect(text).toContain('purchase attempts: 1')
+    expect(text).toContain('status: locked')
+  })
+})

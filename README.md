@@ -85,16 +85,77 @@ Alerts sent: 1 (Costco CA)
 
 `blocked` means the retailer served a bot-challenge page instead of the product — a retailer that is blocked every cycle is not really being checked. Stats are kept in memory and reset when the tracker restarts.
 
+## Amazon.ca auto-buy
+
+A separate process (`src/amazon/`) that watches Amazon.ca product pages and, when armed, buys a PS5 Pro. It is independent of the stock tracker above and uses its own Chrome profile.
+
+**Warning:** Amazon's Conditions of Use prohibit automated access. Your account could be challenged, have orders cancelled, or be actioned. You run this at your own risk.
+
+**1. Log in once**
+```bash
+npm run amazon:login
+```
+Sign in to amazon.ca in the window that opens, then close it. The session is stored in `~/.ps5-amazon-chrome-profile`. Only one process can use that profile at a time, so close the login window before starting the watcher.
+
+**2. Dry run (default)**
+```bash
+npm run amazon
+```
+With `AMAZON_DRY_RUN` unset the watcher checks the ASINs every 10s, and if one is buyable it goes through Buy Now to the checkout page, verifies the summary, sends a `Dry Run Reached Checkout` notification and stops. It never clicks Place order. The `Started` notification says `DRY RUN`.
+
+To check the whole path with an item that is in stock (boots, under $150):
+```bash
+AMAZON_ASINS=B0C87D6Q1T AMAZON_MAX_ITEM_PRICE=150 npm run amazon
+```
+Expect `Detected` then `Dry Run Reached Checkout`. Stop it afterwards; nothing is ordered.
+
+**Stopping:** press Ctrl+C in the terminal, or Cmd+Q in the bot's Chrome window. On macOS Chrome keeps running after its last window closes, so closing the window alone does not stop the bot: it keeps watching and reopens a tab when it needs one. The `Stopped` notification fires when the process exits or Chrome quits.
+
+The dry run also checks the delivery postal code when `AMAZON_EXPECT_POSTAL` is set, so a typo there shows up as an `Attempt Failed` notification with reason `postal mismatch` during the dry-run check, before you arm.
+
+**3. Arm**
+
+In `.env`:
+```
+AMAZON_DRY_RUN=false
+AMAZON_EXPECT_POSTAL=A1A1A1     # required when armed; checkout must show this delivery postal code
+```
+Only the exact string `false` arms ordering. Other settings (`AMAZON_ASINS`, `AMAZON_POLL_MS`, `AMAZON_MAX_ITEM_PRICE`, `AMAZON_HEALTHCHECK_PING_URL`) are in `.env.example`.
+
+**Lock file and re-arming**
+
+Before Place order is clicked, `~/.ps5-amazon-purchased` is written. While it exists the watcher does not buy, whatever the config says. An unreadable file also counts as locked. After an order (or an uncertain result) check Your Orders, then delete the file to re-arm:
+```bash
+rm ~/.ps5-amazon-purchased
+```
+
+| Title | Priority | When |
+|---|---|---|
+| `🛒 Amazon Auto-Buy Started` | 3 | On startup. Shows mode (DRY RUN or ARMED), ASINs, interval and lock state. |
+| `🛒 Amazon Auto-Buy Alive` | 2 | Daily at 7:00 AM Toronto time, with a summary. |
+| `🛒 Amazon Auto-Buy Stopped` | 4 | Ctrl+C, `kill`, closing the terminal, quitting Chrome (Cmd+Q), or a crash. Includes the reason and summary. |
+| `🛒 Amazon Auto-Buy PS5 Pro Detected` | 5 | A watched ASIN is buyable at or under the price cap. |
+| `🛒 Amazon Auto-Buy ORDER PLACED` | 5 | Order confirmed. Lock is set to placed. |
+| `🛒 Amazon Auto-Buy Order Uncertain` | 5 | Place order was clicked but no confirmation was seen, or Buy Now itself placed the order. Lock is set. Check Your Orders. |
+| `🛒 Amazon Auto-Buy Finish By Hand` | 5 | Amazon showed a quick-checkout pop-up. Never clicked; finish the purchase yourself. |
+| `🛒 Amazon Auto-Buy Dry Run Reached Checkout` | 4 | Dry run got to a verified checkout page. Watching stops until restart. |
+| `🛒 Amazon Auto-Buy Attempt Failed` | 4 | A purchase attempt aborted before ordering. |
+| `🛒 Amazon Auto-Buy Locked` | 4 | Lock file present; not watching. |
+| `🛒 Amazon Auto-Buy Logged Out` | 4 | Session signed out. Run `npm run amazon:login`, then restart. |
+| `🛒 Amazon Auto-Buy Fetch Failing` | 4 | Every product fetch failed for 3 checks in a row (browser or network down). Sent once until a fetch succeeds again. |
+| `🛒 Amazon Auto-Buy Blocked` / `Recovered` | 4 / 3 | Bot-check page seen (polling backs off) / pages load normally again. |
+
 ## Development
 
 ```bash
 npm test          # run all tests
 npm start         # start tracker (requires .env)
+npm run amazon    # start the Amazon.ca auto-buy (dry run by default)
 ```
 
 ## Notes
 
 - **Best Buy CA**: price comes live from Best Buy Canada's own offer (marketplace sellers are ignored). `BESTBUY_PS5_PRO_PRICE` is only a fallback when that API fails; if it's unset too, the price is unknown and no alert is sent.
 - **Costco CA**: checks two bundle URLs — grey camo DualSense bundle (~$1,189) and disc drive bundle (~$1,194). Both are within the $1,200 limit. One URL failing doesn't hide an in-stock result from the other.
-- **Amazon CA**: not tracked. Amazon served a bot-check page on almost every cycle, so the checker was removed. Use a [Keepa](https://keepa.com) back-in-stock alert and Amazon's own auto-buy instead (ASIN `B0FTMY4YZ2`).
+- **Amazon CA**: not part of the stock tracker (bot-check pages on almost every cycle). It is handled by the separate auto-buy process, see the Amazon.ca auto-buy section.
 - **Overlapping cycles**: if a cycle is still running when the next one is due, the new one is skipped (counted as `skipped` in the summary).

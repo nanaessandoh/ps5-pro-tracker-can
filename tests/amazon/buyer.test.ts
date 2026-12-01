@@ -1,0 +1,305 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { attemptPurchase, type CheckoutDriver, type BuyNowResult } from '../../src/amazon/buyer.ts'
+import type { AmazonConfig } from '../../src/amazon/config.ts'
+import type { Lock, LockState } from '../../src/amazon/lock.ts'
+
+const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
+const ASIN = 'B0DGYL8TDZ'
+const PRODUCT = fx('product-instock.html')
+const CONFIRM = fx('confirmation.html')
+const CONFIRM_URL = 'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html'
+const CHECKOUT_URL = 'https://www.amazon.ca/checkout/p/p-1/spc'
+
+// checkout.html is $91.28 subtotal; swap in the live product price.
+const checkout = (subtotal = '$1,099.99', postal = 'K1A 0B1') =>
+  fx('checkout.html').replace('$91.28', subtotal).replace('K1A 0B1', postal)
+const CHECKOUT = checkout()
+
+const baseConfig: AmazonConfig = { asins: [ASIN], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+
+function setup(over: {
+  config?: Partial<AmazonConfig>
+  product?: string
+  buyNow?: BuyNowResult
+  checkoutHtml?: string
+  lockState?: LockState | null
+  url?: string
+} = {}) {
+  const driver = {
+    openProduct: vi.fn(async () => over.product ?? PRODUCT),
+    clickBuyNow: vi.fn(async () => over.buyNow ?? ('checkout' as BuyNowResult)),
+    checkoutHtml: vi.fn(async () => over.checkoutHtml ?? CHECKOUT),
+    currentUrl: vi.fn(() => over.url ?? CHECKOUT_URL),
+    clickPlaceOrder: vi.fn(async () => {}),
+    waitForConfirmation: vi.fn(async (_t: number) => ({ html: CONFIRM, url: CONFIRM_URL }) as { html: string; url: string } | null),
+  }
+  const lock = {
+    read: vi.fn(() => over.lockState ?? null),
+    writePending: vi.fn((_asin: string) => {}),
+    markPlaced: vi.fn((_id: string | null) => {}),
+  }
+  const config = { ...baseConfig, ...over.config }
+  const run = () => attemptPurchase(ASIN, { driver: driver as CheckoutDriver, config, lock: lock as Lock })
+  return { driver, lock, run }
+}
+
+describe('attemptPurchase', () => {
+  beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('dry run reaches checkout and never clicks place order', async () => {
+    const { driver, lock, run } = setup({ config: { dryRun: true } })
+    const out = await run()
+    expect(out.kind).toBe('dryRun')
+    expect(driver.clickBuyNow).toHaveBeenCalledTimes(1)
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('dry run still enforces postal when set', async () => {
+    const { driver, run } = setup({ config: { dryRun: true }, checkoutHtml: checkout('$1,099.99', 'M5V 3L9') })
+    const out = await run()
+    expect(out).toMatchObject({ kind: 'aborted' })
+    expect((out as { reason: string }).reason).toMatch(/postal/)
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('dry run skips postal check when expectPostal is null', async () => {
+    const { run } = setup({ config: { dryRun: true, expectPostal: null }, checkoutHtml: checkout('$1,099.99', 'M5V 3L9') })
+    expect((await run()).kind).toBe('dryRun')
+  })
+
+  it('armed: writes pending before clicking, then placed', async () => {
+    const { driver, lock, run } = setup()
+    const out = await run()
+    expect(out).toMatchObject({ kind: 'ordered', asin: ASIN, orderId: '702-1234567-1234567' })
+    expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+    expect(lock.writePending.mock.invocationCallOrder[0]).toBeLessThan(driver.clickPlaceOrder.mock.invocationCallOrder[0])
+    expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(30000)
+    expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+  })
+
+  it('armed: no confirmation -> uncertain, lock stays pending', async () => {
+    const { driver, lock, run } = setup()
+    driver.waitForConfirmation.mockResolvedValue(null)
+    expect(await run()).toMatchObject({ kind: 'uncertain', asin: ASIN })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('armed: non-placed confirmation page -> uncertain', async () => {
+    const { driver, lock, run } = setup()
+    driver.waitForConfirmation.mockResolvedValue({ html: CHECKOUT, url: 'https://www.amazon.ca/checkout/p/p-1/spc' })
+    expect(await run()).toMatchObject({ kind: 'uncertain' })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('armed: clickPlaceOrder throws -> uncertain, clicked once, no wait', async () => {
+    const { driver, lock, run } = setup()
+    driver.clickPlaceOrder.mockRejectedValue(new Error('boom'))
+    expect(await run()).toMatchObject({ kind: 'uncertain' })
+    expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('armed: waitForConfirmation throws -> uncertain', async () => {
+    const { driver, lock, run } = setup()
+    driver.waitForConfirmation.mockRejectedValue(new Error('nav'))
+    expect(await run()).toMatchObject({ kind: 'uncertain' })
+    expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('writePending throws -> aborted naming the lock, no click', async () => {
+    const { driver, lock, run } = setup()
+    lock.writePending.mockImplementation(() => { throw new Error('EEXIST') })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect((out as { reason: string }).reason).toMatch(/lock/)
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('markPlaced throws after confirmed order -> still ordered, error logged', async () => {
+    const { lock, run } = setup()
+    lock.markPlaced.mockImplementation(() => { throw new Error('disk') })
+    expect(await run()).toMatchObject({ kind: 'ordered', orderId: '702-1234567-1234567' })
+    expect(console.error).toHaveBeenCalled()
+  })
+
+  it('aborts on ASIN mismatch on live page', async () => {
+    const { driver, run } = setup({ product: PRODUCT.replace(ASIN, 'B0FTMY4YZ2') })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect((out as { reason: string }).reason).toMatch(/not buyable/)
+    expect(driver.clickBuyNow).not.toHaveBeenCalled()
+  })
+
+  it('aborts when live price is over cap', async () => {
+    const { driver, run } = setup({ config: { maxItemPrice: 1000 } })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect((out as { reason: string }).reason).toMatch(/not buyable/)
+    expect(driver.clickBuyNow).not.toHaveBeenCalled()
+  })
+
+  it('aborts on one-click page without clicking', async () => {
+    const { driver, run } = setup({ product: fx('product-oneclick.html') })
+    expect((await run()).kind).toBe('aborted')
+    expect(driver.clickBuyNow).not.toHaveBeenCalled()
+  })
+
+  it('aborts when openProduct throws', async () => {
+    const { driver, run } = setup()
+    driver.openProduct.mockRejectedValue(new Error('net'))
+    expect((await run()).kind).toBe('aborted')
+    expect(driver.clickBuyNow).not.toHaveBeenCalled()
+  })
+
+  it('popup -> popup, nothing else clicked', async () => {
+    const { driver, lock, run } = setup({ buyNow: 'popup' })
+    expect(await run()).toEqual({ kind: 'popup', asin: ASIN })
+    expect(driver.checkoutHtml).not.toHaveBeenCalled()
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('signin after Buy Now -> aborted', async () => {
+    const { driver, run } = setup({ buyNow: 'signin' })
+    const out = await run()
+    expect(out).toMatchObject({ kind: 'aborted', reason: 'signin after Buy Now' })
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('unknown after Buy Now -> aborted', async () => {
+    const { driver, run } = setup({ buyNow: 'unknown' })
+    expect((await run()).kind).toBe('aborted')
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('checkoutHtml throws -> aborted', async () => {
+    const { driver, lock, run } = setup()
+    driver.checkoutHtml.mockRejectedValue(new Error('x'))
+    expect((await run()).kind).toBe('aborted')
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['subtotal over cap', checkout('$1,200.01'), /cap|1200/],
+    ['subtotal != live price (qty 2)', checkout('$2,199.98'), /subtotal/],
+    ['postal mismatch', checkout('$1,099.99', 'M5V 3L9'), /postal/],
+    ['no place order button', CHECKOUT.replace('submitOrderButtonId', 'x'), /place order/i],
+    ['no payment', CHECKOUT.replace('payment-option-text-default', 'x'), /payment/],
+    ['no subtotal', CHECKOUT.replace('ITEMS_TAX_EXCLUSIVE', 'x'), /subtotal/],
+  ])('armed aborts before clicking: %s', async (_n, html, re) => {
+    const { driver, lock, run } = setup({ checkoutHtml: html })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect((out as { reason: string }).reason).toMatch(re)
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  const SELLER_LINK = 'seller=A3DWYIK6Y9EEQB'
+  const secondItem = (html: string) => html.replace('<input type="submit"', '<p class="lineitem-seller-section"><a href="/sp?seller=A3DWYIK6Y9EEQB">Amazon.ca</a></p><input type="submit"')
+  it.each([
+    ['armed', 'other seller', false, CHECKOUT.replace(SELLER_LINK, 'seller=AOTHER123'), 'checkout seller not Amazon.ca'],
+    ['dry run', 'other seller', true, CHECKOUT.replace(SELLER_LINK, 'seller=AOTHER123'), 'checkout seller not Amazon.ca'],
+    ['armed', 'seller link missing', false, CHECKOUT.replace(SELLER_LINK, 'x=1'), 'checkout seller not Amazon.ca'],
+    ['armed', 'two line items', false, secondItem(CHECKOUT), 'checkout line items != 1'],
+    ['dry run', 'two line items', true, secondItem(CHECKOUT), 'checkout line items != 1'],
+    ['armed', 'no seller section', false, CHECKOUT.replace('lineitem-seller-section', 'x'), 'checkout line items != 1'],
+  ])('%s aborts before order on %s', async (_m, _n, dryRun, html, reason) => {
+    const { driver, lock, run } = setup({ config: { dryRun }, checkoutHtml: html })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason })
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('armed with null expectPostal -> aborted (never order unverified)', async () => {
+    const { driver, run } = setup({ config: { expectPostal: null } })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  describe('order placed by Buy Now itself', () => {
+    const expectLockedUncertain = (out: unknown, driver: { clickPlaceOrder: ReturnType<typeof vi.fn> }, lock: { writePending: ReturnType<typeof vi.fn> }) => {
+      expect(out).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'order placed by Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    }
+
+    it('thank-you URL -> lock written, order id marked, uncertain, no Place order click', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    })
+
+    it('confirmation text on a non-thank-you URL -> same', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    })
+
+    it('in dry run too (the order already exists)', async () => {
+      const { driver, lock, run } = setup({ config: { dryRun: true }, url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+    })
+
+    it('thank-you URL with no order id -> pending lock only', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: '<h1>Order placed, thank you</h1>' })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).not.toHaveBeenCalled()
+    })
+
+    it('thank-you URL and checkoutHtml throws -> still locked and uncertain', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL })
+      driver.checkoutHtml.mockRejectedValue(new Error('gone'))
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).not.toHaveBeenCalled()
+    })
+
+    it("thank-you URL after an 'unknown' Buy Now result -> still locked and uncertain", async () => {
+      const { driver, lock, run } = setup({ buyNow: 'unknown', url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+    })
+
+    it('writePending and markPlaced throwing -> still uncertain', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      lock.writePending.mockImplementation(() => { throw new Error('EEXIST') })
+      lock.markPlaced.mockImplementation(() => { throw new Error('disk') })
+      expectLockedUncertain(await run(), driver, lock)
+    })
+  })
+
+  describe('late redirect after Buy Now', () => {
+    it('URL turns into thank-you after checkoutHtml, html lacks confirmation text -> lock, uncertain, no click', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: '<html>redirecting</html>' })
+      driver.currentUrl.mockReturnValueOnce(CHECKOUT_URL).mockReturnValue(CONFIRM_URL)
+      expect(await run()).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'order placed by Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+
+    it('non-checkout html containing an order id -> lock, uncertain, no click', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: '<html>Your order 702-1234567-1234567</html>' })
+      expect(await run()).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'possible order after Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+
+    it('normal checkout page still proceeds in dry run, no lock', async () => {
+      const { driver, lock, run } = setup({ config: { dryRun: true } })
+      expect((await run()).kind).toBe('dryRun')
+      expect(lock.writePending).not.toHaveBeenCalled()
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+  })
+
+  it('lock present -> aborted, driver untouched', async () => {
+    const { driver, run } = setup({ lockState: { state: 'placed', at: 'x', asin: ASIN, orderId: null } })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'locked' })
+    expect(driver.openProduct).not.toHaveBeenCalled()
+  })
+})
