@@ -11,6 +11,8 @@ export const productUrl = (asin: string): string =>
 export interface AmazonSession {
   fetchProduct(asin: string): Promise<string>
   driver: CheckoutDriver
+  // Called once if the browser context closes (window closed, browser crashed).
+  onClose(cb: () => void): void
   close(): Promise<void>
 }
 
@@ -34,14 +36,22 @@ function boxed<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([p, limit]).finally(() => clearTimeout(timer))
 }
 
-function makeDriver(page: Page): CheckoutDriver {
+// The driver's page; reopened if it was closed (e.g. the user closed the tab).
+interface PageSource {
+  live(): Promise<Page>
+  current(): Page
+}
+
+function makeDriver(pages: PageSource): CheckoutDriver {
   return {
     async openProduct(asin) {
+      const page = await pages.live()
       await boxed(page.goto(productUrl(asin), { waitUntil: 'domcontentloaded', timeout: 15000 }), 20000, 'goto')
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
     },
 
     async clickBuyNow(): Promise<BuyNowResult> {
+      const page = await pages.live()
       try {
         const btn = page.locator(BUY_NOW).first()
         if ((await boxed(page.locator(BUY_NOW).count(), 5000, 'count')) === 0) return 'unknown'
@@ -88,6 +98,7 @@ function makeDriver(page: Page): CheckoutDriver {
     },
 
     async checkoutHtml() {
+      const page = await pages.live()
       await boxed(
         page.locator(CHECKOUT_READY).first().waitFor({ timeout: 15000 }),
         17000,
@@ -97,10 +108,11 @@ function makeDriver(page: Page): CheckoutDriver {
     },
 
     currentUrl() {
-      return page.url()
+      return pages.current().url()
     },
 
     async clickPlaceOrder() {
+      const page = await pages.live()
       // Single attempt, no retry: a failure may still have placed the order.
       // A click landing after this box rejects is covered by the buyer's 'uncertain' outcome + pending lock.
       await boxed(page.locator(PLACE_ORDER).first().click({ timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'click Place order')
@@ -108,6 +120,7 @@ function makeDriver(page: Page): CheckoutDriver {
 
     async waitForConfirmation(timeoutMs) {
       try {
+        const page = await pages.live()
         await boxed(page.waitForURL(/thankyou/, { timeout: timeoutMs }), timeoutMs + 2000, 'confirmation')
         const html = await boxed(page.content(), STEP_TIMEOUT_MS, 'content')
         return { html, url: page.url() }
@@ -127,7 +140,14 @@ export async function openSession(profileDir: string = PROFILE_DIR): Promise<Ama
     handleSIGTERM: false,
     handleSIGHUP: false,
   })
-  const page = context.pages()[0] ?? (await context.newPage())
+  let page = context.pages()[0] ?? (await context.newPage())
+  const pages: PageSource = {
+    async live() {
+      if (page.isClosed()) page = await boxed(context.newPage(), STEP_TIMEOUT_MS, 'new page')
+      return page
+    },
+    current: () => page,
+  }
 
   return {
     async fetchProduct(asin) {
@@ -137,7 +157,10 @@ export async function openSession(profileDir: string = PROFILE_DIR): Promise<Ama
       })
       return res.text() // non-2xx still returns body; the parser classifies it
     },
-    driver: makeDriver(page),
+    driver: makeDriver(pages),
+    onClose(cb) {
+      context.on('close', () => cb())
+    },
     close: () => context.close(),
   }
 }

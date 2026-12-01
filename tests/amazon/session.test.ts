@@ -24,6 +24,7 @@ function makePage(o: LocatorOpts = {}) {
     goto: vi.fn(async () => null),
     content: vi.fn(async () => '<html>page</html>'),
     url: vi.fn(() => 'https://www.amazon.ca/dp/X'),
+    isClosed: vi.fn(() => false),
     locator: vi.fn(locator),
     waitForURL: vi.fn((_re: RegExp, _o?: unknown): Promise<void> => never()),
     waitForSelector: vi.fn((_s: string, _o?: unknown): Promise<unknown> => never()),
@@ -37,6 +38,7 @@ const context = {
   newPage: vi.fn(async () => page),
   request,
   close: vi.fn(async () => {}),
+  on: vi.fn((_e: string, _cb: () => void) => context),
 }
 const launchPersistentContext = vi.fn(async (..._a: unknown[]) => context)
 
@@ -93,6 +95,34 @@ describe('openSession', () => {
     const s = await openSession('/tmp/p')
     await s.close()
     expect(context.close).toHaveBeenCalled()
+  })
+})
+
+describe('closed browser', () => {
+  it('onClose fires the callback when the context closes', async () => {
+    const s = await openSession('/tmp/p')
+    const cb = vi.fn()
+    s.onClose(cb)
+    const handlers = context.on.mock.calls.filter(c => c[0] === 'close').map(c => c[1])
+    expect(handlers.length).toBeGreaterThan(0)
+    for (const h of handlers) h()
+    expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('driver opens a fresh page when the current one was closed', async () => {
+    const s = await openSession('/tmp/p')
+    const old = page
+    old.isClosed.mockReturnValue(true)
+    const fresh = makePage()
+    context.newPage.mockResolvedValueOnce(fresh)
+    await s.driver.openProduct('B0DGYL8TDZ')
+    expect(context.newPage).toHaveBeenCalledTimes(1)
+    expect(fresh.goto).toHaveBeenCalledTimes(1)
+    expect(old.goto).not.toHaveBeenCalled()
+    // later steps keep using the fresh page
+    await s.driver.checkoutHtml()
+    expect(fresh.content).toHaveBeenCalledTimes(2)
+    expect(context.newPage).toHaveBeenCalledTimes(1)
   })
 })
 
