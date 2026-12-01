@@ -41,17 +41,22 @@ export function fileLock(path: string): Lock {
 
   return {
     read,
-    // Synchronous so the lock is on disk before the order click.
+    // Synchronous so the lock is on disk before the order click. 'wx' makes
+    // creation atomic: throws EEXIST if any lock file exists, so a placed lock
+    // is never downgraded and two racers cannot both pass.
     writePending(asin) {
       const s: LockState = { state: 'pending', at: new Date().toISOString(), asin, orderId: null }
-      writeFileSync(path, JSON.stringify(s))
+      writeFileSync(path, JSON.stringify(s), { flag: 'wx' })
     },
+    // A throw here must be caught by the caller and must NOT remove the pending
+    // lock: the pending lock already blocks a rebuy.
     markPlaced(orderId) {
       const prev = read()
+      if (prev === null) throw new Error('markPlaced called with no existing lock')
       const s: LockState = {
         state: 'placed',
         at: new Date().toISOString(),
-        asin: prev?.asin ?? 'unknown',
+        asin: prev.asin,
         orderId,
       }
       writeFileSync(path, JSON.stringify(s))
