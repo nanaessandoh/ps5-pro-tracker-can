@@ -273,6 +273,30 @@ describe('attemptPurchase', () => {
     })
   })
 
+  describe('late redirect after Buy Now', () => {
+    it('URL turns into thank-you after checkoutHtml, html lacks confirmation text -> lock, uncertain, no click', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: '<html>redirecting</html>' })
+      driver.currentUrl.mockReturnValueOnce(CHECKOUT_URL).mockReturnValue(CONFIRM_URL)
+      expect(await run()).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'order placed by Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+
+    it('non-checkout html containing an order id -> lock, uncertain, no click', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: '<html>Your order 702-1234567-1234567</html>' })
+      expect(await run()).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'possible order after Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+
+    it('normal checkout page still proceeds in dry run, no lock', async () => {
+      const { driver, lock, run } = setup({ config: { dryRun: true } })
+      expect((await run()).kind).toBe('dryRun')
+      expect(lock.writePending).not.toHaveBeenCalled()
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    })
+  })
+
   it('lock present -> aborted, driver untouched', async () => {
     const { driver, run } = setup({ lockState: { state: 'placed', at: 'x', asin: ASIN, orderId: null } })
     expect(await run()).toMatchObject({ kind: 'aborted', reason: 'locked' })

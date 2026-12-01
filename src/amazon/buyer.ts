@@ -33,6 +33,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 type Gate = { ok: true; summary: CheckoutSummary } | { ok: false; outcome: PurchaseOutcome }
 
 const THANK_YOU = /thankyou/i
+const ORDER_ID = /\d{3}-\d{7}-\d{7}/
 
 // An order exists without our Place order click: write the pending lock (and the
 // order id when visible) so nothing buys again. Lock failures are logged, never thrown.
@@ -41,6 +42,7 @@ async function placedByBuyNow(
   url: string,
   { driver, lock }: { driver: CheckoutDriver; lock: Lock },
   html?: string,
+  reason = 'order placed by Buy Now',
 ): Promise<Gate> {
   try {
     lock.writePending(asin)
@@ -63,7 +65,7 @@ async function placedByBuyNow(
       console.error(`amazon: order placed by Buy Now but markPlaced failed: ${msg(e)}`)
     }
   }
-  return { ok: false, outcome: { kind: 'uncertain', asin, reason: 'order placed by Buy Now' } }
+  return { ok: false, outcome: { kind: 'uncertain', asin, reason } }
 }
 
 // Everything up to (not including) the Place order click. Any throw here is
@@ -97,6 +99,16 @@ async function reachCheckout(
 
   const html = await driver.checkoutHtml()
   if (parseOrderConfirmation(html, url).placed) return placedByBuyNow(asin, url, { driver, lock }, html)
+
+  // Buy Now may redirect to a thank-you page while checkoutHtml() is in flight: re-check on a fresh URL.
+  const freshUrl = driver.currentUrl()
+  if (THANK_YOU.test(freshUrl) || parseOrderConfirmation(html, freshUrl).placed) {
+    return placedByBuyNow(asin, freshUrl, { driver, lock }, html)
+  }
+  // Not a recognisable checkout page but it carries an order id: fail closed.
+  if (!html.includes('ITEMS_TAX_EXCLUSIVE') && !parseCheckoutPage(html).placeOrderPresent && ORDER_ID.test(html)) {
+    return placedByBuyNow(asin, freshUrl, { driver, lock }, html, 'possible order after Buy Now')
+  }
 
   const s = parseCheckoutPage(html)
   if (s.sellerIds.length !== 1) return abort('checkout line items != 1')
