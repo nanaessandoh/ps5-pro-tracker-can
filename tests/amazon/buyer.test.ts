@@ -197,6 +197,22 @@ describe('attemptPurchase', () => {
     expect(lock.writePending).not.toHaveBeenCalled()
   })
 
+  const SELLER_LINK = 'seller=A3DWYIK6Y9EEQB'
+  const secondItem = (html: string) => html.replace('<input type="submit"', '<p class="lineitem-seller-section"><a href="/sp?seller=A3DWYIK6Y9EEQB">Amazon.ca</a></p><input type="submit"')
+  it.each([
+    ['armed', 'other seller', false, CHECKOUT.replace(SELLER_LINK, 'seller=AOTHER123'), 'checkout seller not Amazon.ca'],
+    ['dry run', 'other seller', true, CHECKOUT.replace(SELLER_LINK, 'seller=AOTHER123'), 'checkout seller not Amazon.ca'],
+    ['armed', 'seller link missing', false, CHECKOUT.replace(SELLER_LINK, 'x=1'), 'checkout seller not Amazon.ca'],
+    ['armed', 'two line items', false, secondItem(CHECKOUT), 'checkout line items != 1'],
+    ['dry run', 'two line items', true, secondItem(CHECKOUT), 'checkout line items != 1'],
+    ['armed', 'no seller section', false, CHECKOUT.replace('lineitem-seller-section', 'x'), 'checkout line items != 1'],
+  ])('%s aborts before order on %s', async (_m, _n, dryRun, html, reason) => {
+    const { driver, lock, run } = setup({ config: { dryRun }, checkoutHtml: html })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason })
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
   it('armed with null expectPostal -> aborted (never order unverified)', async () => {
     const { driver, run } = setup({ config: { expectPostal: null } })
     const out = await run()

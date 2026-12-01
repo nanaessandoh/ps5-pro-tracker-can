@@ -1,6 +1,7 @@
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
 import {
+  AMAZON_CA_SELLER_ID,
   parseProductPage,
   isBuyable,
   parseCheckoutPage,
@@ -56,6 +57,8 @@ async function reachCheckout(
   if (bn !== 'checkout') return abort('unknown page after Buy Now')
 
   const s = parseCheckoutPage(await driver.checkoutHtml())
+  if (s.sellerIds.length !== 1) return abort('checkout line items != 1')
+  if (s.sellerIds[0] !== AMAZON_CA_SELLER_ID) return abort('checkout seller not Amazon.ca')
   if (!s.placeOrderPresent) return abort('no place order button')
   if (!s.paymentPresent) return abort('no payment method')
   if (s.itemsSubtotal === null) return abort('no items subtotal')

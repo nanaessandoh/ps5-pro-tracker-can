@@ -14,7 +14,7 @@ const BUYABLE_A2 = BUYABLE_A1.replaceAll(A1, A2)
 const OOS = fx('product-oos-thirdparty.html')
 const BLOCKED = fx('product-blocked.html')
 const LOGGEDOUT = fx('product-loggedout.html')
-const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true }
+const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, sellerIds: ['A3DWYIK6Y9EEQB'] }
 
 const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
 

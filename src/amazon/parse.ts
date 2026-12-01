@@ -125,6 +125,8 @@ export interface CheckoutSummary {
   postalCode: string | null
   paymentPresent: boolean
   placeOrderPresent: boolean
+  // One entry per line item's "Sold by" section; '' when the section has no seller link.
+  sellerIds: string[]
 }
 
 export function normalisePostal(s: string): string {
@@ -150,7 +152,11 @@ export function parseCheckoutPage(html: string): CheckoutSummary {
   const paymentPresent = pay !== undefined && stripTags(pay).length > 0
 
   const placeOrderPresent = hasId(html, 'submitOrderButtonId') || hasId(html, 'placeOrder')
-  return { itemsSubtotal, orderTotal, postalCode, paymentPresent, placeOrderPresent }
+
+  const sellerIds = [...html.matchAll(/class="[^"]*\blineitem-seller-section\b[^"]*"[^>]*>([\s\S]*?)<\/p>/g)].map(
+    m => m[1].match(/[?&](?:amp;)?seller=([A-Z0-9]+)/)?.[1] ?? '',
+  )
+  return { itemsSubtotal, orderTotal, postalCode, paymentPresent, placeOrderPresent, sellerIds }
 }
 
 export function parseOrderConfirmation(html: string, url: string): { placed: boolean; orderId: string | null } {
