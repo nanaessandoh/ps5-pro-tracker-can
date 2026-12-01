@@ -8,10 +8,10 @@ beforeEach(() => {
   vi.resetAllMocks()
 })
 
-async function fireHeartbeat(ref: { timestamp: Date | null }, stats?: { summary: (now: number) => string }) {
+async function fireHeartbeat(ref: { timestamp: Date | null }, stats?: { summary: (now: number) => string }, title?: string) {
   const cron = await import('node-cron')
   const { scheduleHeartbeat } = await import('../src/heartbeat.ts')
-  scheduleHeartbeat(ref, stats)
+  scheduleHeartbeat(ref, stats, title)
   const callback = vi.mocked(cron.schedule).mock.calls[0][1] as () => Promise<void>
   await callback()
 }
@@ -51,4 +51,10 @@ it('does not throw when sending fails', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.mocked(sendNotification).mockRejectedValue(new Error('offline'))
   await expect(fireHeartbeat({ timestamp: null })).resolves.toBeUndefined()
+})
+
+it('uses a custom title when given', async () => {
+  const { sendNotification } = await import('../src/notify.ts')
+  await fireHeartbeat({ timestamp: null }, undefined, '🛒 Amazon Auto-Buy Alive')
+  expect(sendNotification).toHaveBeenCalledWith(expect.objectContaining({ title: '🛒 Amazon Auto-Buy Alive' }))
 })

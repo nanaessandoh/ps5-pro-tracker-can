@@ -5,6 +5,7 @@ import { sendNotification } from './notify.ts'
 export function scheduleHeartbeat(
   lastCycleRef: { timestamp: Date | null },
   stats?: { summary: (now: number) => string },
+  title = '✅ PS5 Tracker Alive',
 ): void {
   cron.schedule(
     '0 7 * * *',
@@ -18,7 +19,7 @@ export function scheduleHeartbeat(
 
       try {
         await sendNotification({
-          title: '✅ PS5 Tracker Alive',
+          title,
           message: lines.join('\n'),
           priority: 2,
           tags: ['white_check_mark'],
