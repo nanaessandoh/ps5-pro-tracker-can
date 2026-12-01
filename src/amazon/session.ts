@@ -46,11 +46,12 @@ function makeDriver(page: Page): CheckoutDriver {
         const btn = page.locator(BUY_NOW).first()
         if ((await boxed(page.locator(BUY_NOW).count(), 5000, 'count')) === 0) return 'unknown'
 
-        // 1-Click buttons order immediately. Never click one.
+        // 1-Click buttons order immediately. Never click one. A failed read must
+        // refuse (reach the outer catch); null just means the attribute is absent.
         const [value, aria] = await boxed(
           Promise.all([
-            btn.getAttribute('value', { timeout: 3000 }).catch(() => null),
-            btn.getAttribute('aria-label', { timeout: 3000 }).catch(() => null),
+            btn.getAttribute('value', { timeout: 3000 }),
+            btn.getAttribute('aria-label', { timeout: 3000 }),
           ]),
           5000,
           'attributes',
@@ -96,6 +97,7 @@ function makeDriver(page: Page): CheckoutDriver {
 
     async clickPlaceOrder() {
       // Single attempt, no retry: a failure may still have placed the order.
+      // A click landing after this box rejects is covered by the buyer's 'uncertain' outcome + pending lock.
       await boxed(page.locator(PLACE_ORDER).first().click({ timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'click Place order')
     },
 

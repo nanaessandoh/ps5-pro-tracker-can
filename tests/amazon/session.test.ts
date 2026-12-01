@@ -14,8 +14,6 @@ function makePage(o: LocatorOpts = {}) {
       first: () => l,
       count: async () => o.count?.[sel] ?? (sel === '#buy-now-button' ? 1 : 0),
       getAttribute: async (name: string) => o.attrs?.[name] ?? null,
-      inputValue: async () => '',
-      textContent: async () => '',
       click: vi.fn(async () => { clicks.push(sel) }),
       waitFor: vi.fn(async () => {}),
     }
@@ -51,7 +49,7 @@ beforeEach(() => {
   vi.useRealTimers()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   page = makePage()
-  request.get.mockResolvedValue({ text: async () => '<body>ok</body>', status: () => 200 })
+  request.get.mockResolvedValue({ text: async () => '<body>ok</body>' })
 })
 
 describe('openSession', () => {
@@ -86,7 +84,7 @@ describe('openSession', () => {
   })
 
   it('fetchProduct returns body even on non-2xx', async () => {
-    request.get.mockResolvedValue({ text: async () => 'captcha', status: () => 503 })
+    request.get.mockResolvedValue({ text: async () => 'captcha' })
     const s = await openSession('/tmp/p')
     expect(await s.fetchProduct('A')).toBe('captcha')
   })
@@ -234,5 +232,73 @@ describe('driver.checkoutHtml / clickPlaceOrder / waitForConfirmation', () => {
     page.waitForURL.mockRejectedValue(new Error('timeout'))
     const s = await openSession('/tmp/p')
     expect(await s.driver.waitForConfirmation(100)).toBeNull()
+  })
+})
+
+describe('time boxes and fail-closed guard', () => {
+  it('getAttribute throwing refuses to click', async () => {
+    page.locator = vi.fn((sel: string) => {
+      const l: Record<string, unknown> = {
+        first: () => l,
+        count: async () => (sel === '#buy-now-button' ? 1 : 0),
+        getAttribute: async () => { throw new Error('attr timeout') },
+        click: vi.fn(async () => { page.clicks.push(sel) }),
+      }
+      return l
+    }) as never
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it('absent aria-label (null) with clean value still clicks', async () => {
+    page = makePage({ attrs: { value: 'Buy Now' } })
+    page.waitForSelector.mockResolvedValue({})
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('popup')
+    expect(page.clicks).toEqual(['#buy-now-button'])
+  })
+
+  it('never-resolving Place order click rejects at its box', async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => ({ first: () => ({ click: () => never() }) })) as never
+    const s = await openSession('/tmp/p')
+    const r = expect(s.driver.clickPlaceOrder()).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(12001)
+    await r
+  })
+
+  it('never-resolving goto rejects openProduct at its box', async () => {
+    vi.useFakeTimers()
+    page.goto.mockImplementation(() => never())
+    const s = await openSession('/tmp/p')
+    const r = expect(s.driver.openProduct('A')).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(20001)
+    await r
+  })
+
+  it("never-resolving count gives 'unknown' without clicking", async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => {
+      const l: Record<string, unknown> = {
+        first: () => l, count: () => never(), getAttribute: async () => null,
+        click: vi.fn(async () => { page.clicks.push('x') }),
+      }
+      return l
+    }) as never
+    const s = await openSession('/tmp/p')
+    const p = s.driver.clickBuyNow()
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(await p).toBe('unknown')
+    expect(page.clicks).toEqual([])
+  })
+
+  it('never-resolving waitFor in checkoutHtml still settles with content', async () => {
+    vi.useFakeTimers()
+    page.locator = vi.fn(() => ({ first: () => ({ waitFor: () => never() }) })) as never
+    const s = await openSession('/tmp/p')
+    const p = s.driver.checkoutHtml()
+    await vi.advanceTimersByTimeAsync(17001)
+    expect(await p).toBe('<html>page</html>')
   })
 })
