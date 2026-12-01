@@ -15,6 +15,19 @@ it('logged out', () => expect(parseProductPage(fx('product-loggedout.html'))).to
 it('detects one-click', () => expect(parseProductPage(fx('product-oneclick.html'))).toMatchObject({ oneClick: true }))
 it('no productTitle is blocked', () => expect(parseProductPage('<html></html>')).toEqual({ kind: 'blocked', reason: 'no productTitle' }))
 
+it('data-id buy-now-button alone does not set buyNow', () => {
+  const html = '<span id="productTitle">x</span><input data-id="buy-now-button">'
+  expect(parseProductPage(html)).toMatchObject({ kind: 'ok', buyNow: false })
+})
+it('1-Click text inside buy-now input sets oneClick', () => {
+  const html = '<span id="productTitle">x</span><input id="buy-now-button" value="Buy with 1-Click">'
+  expect(parseProductPage(html)).toMatchObject({ buyNow: true, oneClick: true })
+})
+const withPrice = (blockId: string, price: string) => `<span id="productTitle">x</span><div id="${blockId}"><span class="a-offscreen">${price}</span></div>`
+it('price via corePriceDisplay_desktop_feature_div', () => expect(parseProductPage(withPrice('corePriceDisplay_desktop_feature_div', '$1,099.99'))).toMatchObject({ price: 1099.99 }))
+it('price via apex_desktop', () => expect(parseProductPage(withPrice('apex_desktop', '$1,099.99'))).toMatchObject({ price: 1099.99 }))
+it('price without comma', () => expect(parseProductPage(withPrice('corePrice_feature_div', '$999.99'))).toMatchObject({ price: 999.99 }))
+
 describe('isBuyable', () => {
   const ok = parseProductPage(fx('product-instock.html'))
   it('true for in-stock fixture under cap', () => expect(isBuyable(ok, 'B0DGYL8TDZ', 1200)).toBe(true))

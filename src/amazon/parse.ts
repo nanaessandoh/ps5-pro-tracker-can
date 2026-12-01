@@ -11,11 +11,15 @@ export type ProductState =
 const PRICE_BLOCK_IDS = ['corePrice_feature_div', 'corePriceDisplay_desktop_feature_div', 'apex_desktop']
 const PRICE_BLOCK_SPAN = 6000
 
+// id="x" only when preceded by whitespace/start, so data-id="x" does not match.
+const idAttr = (id: string) => `(?:^|\\s)id="${id}"`
+const hasId = (html: string, id: string) => new RegExp(idAttr(id)).test(html)
+
 function parsePrice(html: string): number | null {
   for (const id of PRICE_BLOCK_IDS) {
-    const i = html.indexOf(`id="${id}"`)
-    if (i === -1) continue
-    const section = html.slice(i, i + PRICE_BLOCK_SPAN)
+    const found = new RegExp(idAttr(id)).exec(html)
+    if (!found) continue
+    const section = html.slice(found.index, found.index + PRICE_BLOCK_SPAN)
     const m = section.match(/class="a-offscreen"[^>]*>\s*\$([\d,]+\.\d{2})\s*</)
     return m ? parseFloat(m[1].replace(/,/g, '')) : null
   }
@@ -23,22 +27,22 @@ function parsePrice(html: string): number | null {
 }
 
 function inputValue(html: string, id: string): string | null {
-  const tag = html.match(new RegExp(`<input[^>]*\\bid="${id}"[^>]*>`))?.[0]
+  const tag = html.match(new RegExp(`<input[^>]*${idAttr(id)}[^>]*>`))?.[0]
   const value = tag?.match(/\bvalue="([^"]*)"/)?.[1]
   return value ? value : null
 }
 
 export function parseProductPage(html: string): ProductState {
   if (html.includes('validateCaptcha')) return { kind: 'blocked', reason: 'captcha' }
-  if (!html.includes('id="productTitle"')) return { kind: 'blocked', reason: 'no productTitle' }
-  if (/id="nav-link-accountList-nav-line-1"[^>]*>\s*Hello, sign in/.test(html)) return { kind: 'loggedOut' }
+  if (!hasId(html, 'productTitle')) return { kind: 'blocked', reason: 'no productTitle' }
+  if (/(?:^|\s)id="nav-link-accountList-nav-line-1"[^>]*>\s*Hello, sign in/.test(html)) return { kind: 'loggedOut' }
 
-  const buyNowTag = html.match(/<input[^>]*\bid="buy-now-button"[^>]*>/)?.[0] ?? null
+  const buyNowTag = html.match(/<input[^>]*(?:^|\s)id="buy-now-button"[^>]*>/)?.[0] ?? null
   return {
     kind: 'ok',
     asin: inputValue(html, 'ASIN'),
     buyNow: buyNowTag !== null,
-    oneClick: html.includes('id="one-click-button"') || (buyNowTag?.includes('1-Click') ?? false),
+    oneClick: hasId(html, 'one-click-button') || (buyNowTag?.includes('1-Click') ?? false),
     merchantId: inputValue(html, 'merchantID'),
     price: parsePrice(html),
   }
@@ -54,4 +58,44 @@ export function isBuyable(s: ProductState, expectedAsin: string, maxPrice: numbe
     s.price !== null &&
     s.price <= maxPrice
   )
+}
+
+export interface CheckoutSummary {
+  itemsSubtotal: number | null
+  orderTotal: number | null
+  postalCode: string | null
+  paymentPresent: boolean
+  placeOrderPresent: boolean
+}
+
+export function normalisePostal(s: string): string {
+  return s.replace(/\s+/g, '').toUpperCase()
+}
+
+const money = (s: string | undefined): number | null => (s ? parseFloat(s.replace(/,/g, '')) : null)
+const AMOUNT = /data-shimmer-target="ordertotals-amount"[^>]*>\s*\$([\d,]+\.\d{2})/
+const stripTags = (s: string) => s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+
+export function parseCheckoutPage(html: string): CheckoutSummary {
+  const itemsAt = html.indexOf('ITEMS_TAX_EXCLUSIVE')
+  const itemsSubtotal = itemsAt === -1 ? null : money(html.slice(itemsAt).match(AMOUNT)?.[1])
+
+  const totalAt = html.search(/class="grand-total-cell"/)
+  const orderTotal = totalAt === -1 ? null : money(html.slice(totalAt).match(AMOUNT)?.[1])
+
+  const addr = html.match(new RegExp(`${idAttr('deliver-to-address-text')}[^>]*>([\\s\\S]*?)</span>`))?.[1] ?? ''
+  const postals = [...addr.matchAll(/[A-Z]\d[A-Z] ?\d[A-Z]\d/gi)]
+  const postalCode = postals.length ? normalisePostal(postals[postals.length - 1][0]) : null
+
+  const pay = html.match(new RegExp(`${idAttr('payment-option-text-default')}[^>]*>([\\s\\S]*?)</h2>`))?.[1]
+  const paymentPresent = pay !== undefined && stripTags(pay).length > 0
+
+  const placeOrderPresent = hasId(html, 'submitOrderButtonId') || hasId(html, 'placeOrder')
+  return { itemsSubtotal, orderTotal, postalCode, paymentPresent, placeOrderPresent }
+}
+
+export function parseOrderConfirmation(html: string, url: string): { placed: boolean; orderId: string | null } {
+  const placed = /\/thankyou|\/gp\/buy\/thankyou\//.test(url) || /Order placed, thank/i.test(html)
+  const orderId = html.match(/\d{3}-\d{7}-\d{7}/)?.[0] ?? null
+  return { placed, orderId }
 }
