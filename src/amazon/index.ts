@@ -53,9 +53,12 @@ let stopped = false
 async function tickLoop(): Promise<void> {
   timer = null
   try {
-    await watcher.tick()
-    lastTickRef.timestamp = new Date()
-    void pingHealthcheck(config.healthcheckUrl)
+    // A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
+    const { ok } = await watcher.tick()
+    if (ok) {
+      lastTickRef.timestamp = new Date()
+      void pingHealthcheck(config.healthcheckUrl)
+    }
   } catch (err) {
     console.error('[amazon] tick error:', err)
   }
@@ -98,6 +101,9 @@ const shutdown = createShutdown({
   exit: code => process.exit(code),
   timeoutMs: 5000,
 })
+
+// A closed browser window or crashed browser cannot buy anything: stop loudly.
+session.onClose(() => { void shutdown('browser closed', 1) })
 
 process.on('SIGINT', () => { console.log('\nShutting down...'); void shutdown('SIGINT (Ctrl+C)', 0) })
 process.on('SIGTERM', () => { console.log('\nShutting down...'); void shutdown('SIGTERM', 0) })

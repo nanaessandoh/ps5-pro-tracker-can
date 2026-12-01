@@ -20,6 +20,7 @@ const MAX_BACKOFF_MS = 300000
 const WINDOW_MS = 24 * 3600 * 1000
 const RATE_WINDOW_MS = 10 * 60 * 1000
 const RATE_MAX = 3
+const FETCH_FAIL_TICKS = 3
 const LOGGED_OUT_MESSAGE = 'Amazon session signed out. Run `npm run amazon:login`, sign in, then restart.'
 
 type EventKind = 'check' | 'blocked' | 'error' | 'attempt'
@@ -44,6 +45,8 @@ export class AmazonWatcher {
   private purchaseTimes: number[] = []
   private events: { t: number; kind: EventKind }[] = []
   private lastCheck: number | null = null
+  private failedTicks = 0
+  private fetchFailNotified = false
 
   constructor(deps: WatcherDeps) {
     this.deps = deps
@@ -59,19 +62,22 @@ export class AmazonWatcher {
     return this.lockHeld ? 'locked' : (this.sticky ?? (this.backoff ? 'backoff' : 'watching'))
   }
 
-  async tick(): Promise<void> {
-    if (this.running) return
+  // ok is false when the tick could not check Amazon at all (every fetch failed, or
+  // the tick threw); callers must not treat it as a healthy check.
+  async tick(): Promise<{ ok: boolean }> {
+    if (this.running) return { ok: true }
     this.running = true
     try {
-      await this.run()
+      return { ok: await this.run() }
     } catch (err) {
       console.error(`[amazon] tick failed: ${errMsg(err)}`)
+      return { ok: false }
     } finally {
       this.running = false
     }
   }
 
-  private async run(): Promise<void> {
+  private async run(): Promise<boolean> {
     const { config, fetchProduct, lock } = this.deps
 
     const held = lock.read()
@@ -85,7 +91,7 @@ export class AmazonWatcher {
           priority: 4,
         })
       }
-      return
+      return true
     }
     if (this.lockHeld) {
       this.lockHeld = false
@@ -99,6 +105,13 @@ export class AmazonWatcher {
         ? { asin: config.asins[i], state: parseProductPage(r.value) }
         : { asin: config.asins[i], error: r.reason },
     )
+
+    if (fetched.every((f) => 'error' in f)) {
+      await this.allFetchesFailed(t, fetched)
+      return false
+    }
+    this.failedTicks = 0
+    this.fetchFailNotified = false
 
     let blocked = false
     let loggedOut = false
@@ -123,15 +136,37 @@ export class AmazonWatcher {
       this.sticky = 'loggedOut'
       if (!this.loggedOutNotified) {
         this.loggedOutNotified = true
-        await this.send({ title: `${TITLE} Logged Out`, message: LOGGED_OUT_MESSAGE, priority: 5 })
+        await this.send({ title: `${TITLE} Logged Out`, message: LOGGED_OUT_MESSAGE, priority: 4 })
       }
     }
-    if (this.sticky !== null) return
+    if (this.sticky !== null) return true
 
     for (const f of fetched) {
       if ('error' in f || !isBuyable(f.state, f.asin, config.maxItemPrice)) continue
       await this.attempt(f.asin, f.state)
-      return
+      return true
+    }
+    return true
+  }
+
+  // Nothing was checked: no lastCheck, no backoff reset, no Recovered.
+  private async allFetchesFailed(t: number, fetched: Fetched[]): Promise<void> {
+    let last: unknown = null
+    for (const f of fetched) {
+      this.record(t, 'error')
+      if ('error' in f) {
+        last = f.error
+        console.warn(`[amazon] ${f.asin} fetch failed: ${errMsg(f.error)}`)
+      }
+    }
+    this.failedTicks++
+    if (this.failedTicks >= FETCH_FAIL_TICKS && !this.fetchFailNotified) {
+      this.fetchFailNotified = true
+      await this.send({
+        title: `${TITLE} Fetch Failing`,
+        message: `Every product fetch failed for ${this.failedTicks} checks in a row (last error: ${errMsg(last)}). The browser or network may be down.`,
+        priority: 4,
+      })
     }
   }
 

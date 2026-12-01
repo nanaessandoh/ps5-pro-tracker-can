@@ -165,7 +165,7 @@ describe('AmazonWatcher', () => {
     expect(s.fetchProduct).toHaveBeenCalledTimes(6)
     expect(s.notified).toHaveLength(1)
     expect(s.notified[0].title).toBe('🛒 Amazon Auto-Buy Logged Out')
-    expect(s.notified[0].priority).toBe(5)
+    expect(s.notified[0].priority).toBe(4)
     expect(s.notified[0].message).toBe('Amazon session signed out. Run `npm run amazon:login`, sign in, then restart.')
   })
 
@@ -263,7 +263,7 @@ describe('AmazonWatcher', () => {
 
   it('purchase throwing is treated as aborted; tick does not throw', async () => {
     const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: new Error('browser died') })
-    await expect(s.w.tick()).resolves.toBeUndefined()
+    await expect(s.w.tick()).resolves.toEqual({ ok: true })
     const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Attempt Failed')!
     expect(n.message).toContain('browser died')
   })
@@ -275,13 +275,62 @@ describe('AmazonWatcher', () => {
     expect(s.w.summary(1_000_000)).toContain('errors: 1')
   })
 
+  describe('every fetch failing', () => {
+    const down = () => ({ [A1]: new Error('Target page, context or browser has been closed'), [A2]: new Error('closed') })
+    const FAILING = '🛒 Amazon Auto-Buy Fetch Failing'
+
+    it('tick reports ok:false and does not count as a check', async () => {
+      const s = setup({ pages: down() })
+      expect(await s.w.tick()).toEqual({ ok: false })
+      expect(s.w.summary(1_000_000)).toContain('last check: none yet')
+    })
+
+    it('partial failure and lock-held ticks are ok', async () => {
+      const s = setup({ pages: { [A1]: new Error('timeout') } })
+      expect(await s.w.tick()).toEqual({ ok: true })
+      s.setLock({ state: 'pending', at: 't', asin: A1, orderId: null })
+      expect(await s.w.tick()).toEqual({ ok: true })
+    })
+
+    it('does not reset backoff or send Recovered', async () => {
+      const s = setup({ pages: { [A1]: BLOCKED } })
+      await s.w.tick()
+      const delay = s.w.nextDelayMs()
+      Object.assign(s.pages, down())
+      await s.w.tick()
+      expect(s.w.status()).toBe('backoff')
+      expect(s.w.nextDelayMs()).toBe(delay)
+      expect(s.titles()).not.toContain('🛒 Amazon Auto-Buy Recovered')
+    })
+
+    it('notifies once (p4) after 3 failing ticks in a row; any success resets the episode', async () => {
+      const s = setup({ pages: down() })
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles()).not.toContain(FAILING)
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(1)
+      expect(s.notified.find((n) => n.title === FAILING)!.priority).toBe(4)
+
+      s.pages[A1] = OOS
+      expect(await s.w.tick()).toEqual({ ok: true })
+      Object.assign(s.pages, down())
+      await s.w.tick()
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(1)
+      await s.w.tick()
+      expect(s.titles().filter((t) => t === FAILING)).toHaveLength(2)
+    })
+  })
+
   it('notify rejection does not throw from tick', async () => {
     const s = setup({
       pages: { [A1]: BUYABLE_A1 },
       outcome: { kind: 'ordered', asin: A1, orderId: '1', summary: SUMMARY },
       notifyFails: true,
     })
-    await expect(s.w.tick()).resolves.toBeUndefined()
+    await expect(s.w.tick()).resolves.toEqual({ ok: true })
     expect(s.w.status()).toBe('locked')
   })
 
