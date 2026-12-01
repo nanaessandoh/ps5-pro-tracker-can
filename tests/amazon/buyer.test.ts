@@ -9,6 +9,7 @@ const ASIN = 'B0DGYL8TDZ'
 const PRODUCT = fx('product-instock.html')
 const CONFIRM = fx('confirmation.html')
 const CONFIRM_URL = 'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html'
+const CHECKOUT_URL = 'https://www.amazon.ca/checkout/p/p-1/spc'
 
 // checkout.html is $91.28 subtotal; swap in the live product price.
 const checkout = (subtotal = '$1,099.99', postal = 'K1A 0B1') =>
@@ -23,11 +24,13 @@ function setup(over: {
   buyNow?: BuyNowResult
   checkoutHtml?: string
   lockState?: LockState | null
+  url?: string
 } = {}) {
   const driver = {
     openProduct: vi.fn(async () => over.product ?? PRODUCT),
     clickBuyNow: vi.fn(async () => over.buyNow ?? ('checkout' as BuyNowResult)),
     checkoutHtml: vi.fn(async () => over.checkoutHtml ?? CHECKOUT),
+    currentUrl: vi.fn(() => over.url ?? CHECKOUT_URL),
     clickPlaceOrder: vi.fn(async () => {}),
     waitForConfirmation: vi.fn(async (_t: number) => ({ html: CONFIRM, url: CONFIRM_URL }) as { html: string; url: string } | null),
   }
@@ -218,6 +221,56 @@ describe('attemptPurchase', () => {
     const out = await run()
     expect(out.kind).toBe('aborted')
     expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  describe('order placed by Buy Now itself', () => {
+    const expectLockedUncertain = (out: unknown, driver: { clickPlaceOrder: ReturnType<typeof vi.fn> }, lock: { writePending: ReturnType<typeof vi.fn> }) => {
+      expect(out).toEqual({ kind: 'uncertain', asin: ASIN, reason: 'order placed by Buy Now' })
+      expect(lock.writePending).toHaveBeenCalledWith(ASIN)
+      expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    }
+
+    it('thank-you URL -> lock written, order id marked, uncertain, no Place order click', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    })
+
+    it('confirmation text on a non-thank-you URL -> same', async () => {
+      const { driver, lock, run } = setup({ checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    })
+
+    it('in dry run too (the order already exists)', async () => {
+      const { driver, lock, run } = setup({ config: { dryRun: true }, url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+    })
+
+    it('thank-you URL with no order id -> pending lock only', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: '<h1>Order placed, thank you</h1>' })
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).not.toHaveBeenCalled()
+    })
+
+    it('thank-you URL and checkoutHtml throws -> still locked and uncertain', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL })
+      driver.checkoutHtml.mockRejectedValue(new Error('gone'))
+      expectLockedUncertain(await run(), driver, lock)
+      expect(lock.markPlaced).not.toHaveBeenCalled()
+    })
+
+    it("thank-you URL after an 'unknown' Buy Now result -> still locked and uncertain", async () => {
+      const { driver, lock, run } = setup({ buyNow: 'unknown', url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      expectLockedUncertain(await run(), driver, lock)
+    })
+
+    it('writePending and markPlaced throwing -> still uncertain', async () => {
+      const { driver, lock, run } = setup({ url: CONFIRM_URL, checkoutHtml: CONFIRM })
+      lock.writePending.mockImplementation(() => { throw new Error('EEXIST') })
+      lock.markPlaced.mockImplementation(() => { throw new Error('disk') })
+      expectLockedUncertain(await run(), driver, lock)
+    })
   })
 
   it('lock present -> aborted, driver untouched', async () => {

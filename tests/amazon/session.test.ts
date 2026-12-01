@@ -129,6 +129,21 @@ describe('driver.clickBuyNow', () => {
     expect(await s2.driver.clickBuyNow()).toBe('signin')
   })
 
+  it.each([
+    'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html',
+    'https://www.amazon.ca/thankyou?orderId=1',
+  ])("routes a thank-you URL (%s) to 'checkout' so the buyer inspects it", async (url) => {
+    page.waitForURL.mockImplementation((re: RegExp) => (re.test(url) && !re.source.includes('signin') ? Promise.resolve() : never()))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('checkout')
+  })
+
+  it('currentUrl returns the page url', async () => {
+    page.url.mockReturnValue('https://www.amazon.ca/checkout/p/p-1/spc')
+    const s = await openSession('/tmp/p')
+    expect(s.driver.currentUrl()).toBe('https://www.amazon.ca/checkout/p/p-1/spc')
+  })
+
   it("returns 'unknown' with no unhandled rejection when all branches reject", async () => {
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)

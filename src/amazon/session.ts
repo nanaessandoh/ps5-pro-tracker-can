@@ -69,7 +69,8 @@ function makeDriver(page: Page): CheckoutDriver {
       }
 
       const branches: Promise<BuyNowResult>[] = [
-        page.waitForURL(/\/(checkout|gp\/buy)\//, { timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
+        // Thank-you URLs count as 'checkout' on purpose: the buyer checks for an order placed by Buy Now itself.
+        page.waitForURL(/\/(checkout|gp\/buy)\/|thankyou/i, { timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
         page.waitForSelector(POPUP_IFRAME, { timeout: RACE_TIMEOUT_MS }).then(() => 'popup' as const),
         page.waitForURL(/\/ap\/(signin|mfa|cvf)/, { timeout: RACE_TIMEOUT_MS }).then(() => 'signin' as const),
       ]
@@ -93,6 +94,10 @@ function makeDriver(page: Page): CheckoutDriver {
         'checkout ready',
       ).catch(() => {}) // parser decides what a missing summary means
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
+    },
+
+    currentUrl() {
+      return page.url()
     },
 
     async clickPlaceOrder() {

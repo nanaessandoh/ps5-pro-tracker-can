@@ -15,6 +15,7 @@ export interface CheckoutDriver {
   openProduct(asin: string): Promise<string>
   clickBuyNow(): Promise<BuyNowResult>
   checkoutHtml(): Promise<string>
+  currentUrl(): string
   clickPlaceOrder(): Promise<void>
   waitForConfirmation(timeoutMs: number): Promise<{ html: string; url: string } | null>
 }
@@ -30,6 +31,40 @@ const CONFIRMATION_TIMEOUT_MS = 30000
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 type Gate = { ok: true; summary: CheckoutSummary } | { ok: false; outcome: PurchaseOutcome }
+
+const THANK_YOU = /thankyou/i
+
+// An order exists without our Place order click: write the pending lock (and the
+// order id when visible) so nothing buys again. Lock failures are logged, never thrown.
+async function placedByBuyNow(
+  asin: string,
+  url: string,
+  { driver, lock }: { driver: CheckoutDriver; lock: Lock },
+  html?: string,
+): Promise<Gate> {
+  try {
+    lock.writePending(asin)
+  } catch (e) {
+    console.error(`amazon: order placed by Buy Now but writePending failed: ${msg(e)}`)
+  }
+  let page = html
+  if (page === undefined) {
+    try {
+      page = await driver.checkoutHtml()
+    } catch (e) {
+      console.error(`amazon: could not read page after Buy Now order: ${msg(e)}`)
+    }
+  }
+  const orderId = page === undefined ? null : parseOrderConfirmation(page, url).orderId
+  if (orderId !== null) {
+    try {
+      lock.markPlaced(orderId)
+    } catch (e) {
+      console.error(`amazon: order placed by Buy Now but markPlaced failed: ${msg(e)}`)
+    }
+  }
+  return { ok: false, outcome: { kind: 'uncertain', asin, reason: 'order placed by Buy Now' } }
+}
 
 // Everything up to (not including) the Place order click. Any throw here is
 // caught by the caller and becomes 'aborted': nothing has been ordered yet.
@@ -54,9 +89,16 @@ async function reachCheckout(
   const bn = await driver.clickBuyNow()
   if (bn === 'popup') return { ok: false, outcome: { kind: 'popup', asin } }
   if (bn === 'signin') return abort('signin after Buy Now')
+
+  // Buy Now itself may have placed the order. Lock before reading anything else.
+  const url = driver.currentUrl()
+  if (THANK_YOU.test(url)) return placedByBuyNow(asin, url, { driver, lock })
   if (bn !== 'checkout') return abort('unknown page after Buy Now')
 
-  const s = parseCheckoutPage(await driver.checkoutHtml())
+  const html = await driver.checkoutHtml()
+  if (parseOrderConfirmation(html, url).placed) return placedByBuyNow(asin, url, { driver, lock }, html)
+
+  const s = parseCheckoutPage(html)
   if (s.sellerIds.length !== 1) return abort('checkout line items != 1')
   if (s.sellerIds[0] !== AMAZON_CA_SELLER_ID) return abort('checkout seller not Amazon.ca')
   if (!s.placeOrderPresent) return abort('no place order button')
