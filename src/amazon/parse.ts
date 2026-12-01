@@ -7,21 +7,80 @@ export type ProductState =
   | { kind: 'loggedOut' }
   | { kind: 'ok'; asin: string | null; buyNow: boolean; oneClick: boolean; merchantId: string | null; price: number | null }
 
-// Buy-box price containers, in priority order.
+// Buy-box price containers, in priority order. A block without a readable price
+// falls through to the next one.
 const PRICE_BLOCK_IDS = ['corePrice_feature_div', 'corePriceDisplay_desktop_feature_div', 'apex_desktop']
-const PRICE_BLOCK_SPAN = 6000
+// Hard cap on a block's length if its <div> nesting cannot be balanced.
+const PRICE_BLOCK_MAX = 60000
 
 // id="x" only when preceded by whitespace/start, so data-id="x" does not match.
 const idAttr = (id: string) => `(?:^|\\s)id="${id}"`
 const hasId = (html: string, id: string) => new RegExp(idAttr(id)).test(html)
 
+const toPrice = (s: string | undefined): number | null => {
+  if (s === undefined) return null
+  const n = parseFloat(s.replace(/,/g, ''))
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+// The element's own markup: from its opening tag to the matching </div>, so
+// carousels and ads after the buy box are never read.
+function blockAt(html: string, start: number): string {
+  const tags = /<div\b|<\/div\s*>/g
+  tags.lastIndex = start
+  let depth = 0
+  for (let m = tags.exec(html); m !== null && m.index < start + PRICE_BLOCK_MAX; m = tags.exec(html)) {
+    depth += m[0].startsWith('</') ? -1 : 1
+    if (depth === 0) return html.slice(start, tags.lastIndex)
+  }
+  return html.slice(start, start + PRICE_BLOCK_MAX)
+}
+
+const classList = (cls: string) => cls.split(/\s+/)
+
+// Price inside one a-price span: its a-offscreen text, or the visible whole/fraction
+// (Amazon's newer layout leaves the a-offscreen span empty).
+function aPriceValue(seg: string): number | null {
+  const off = seg.match(/class="a-offscreen"[^>]*>\s*\$([\d,]+\.\d{2})\s*</)?.[1]
+  if (off) return toPrice(off)
+  const whole = seg.match(/class="a-price-whole"[^>]*>\s*([\d,]+)/)?.[1]
+  const fraction = seg.match(/class="a-price-fraction"[^>]*>\s*(\d{2})\s*</)?.[1]
+  return whole && fraction ? toPrice(`${whole}.${fraction}`) : null
+}
+
+function priceInBlock(block: string): number | null {
+  const toPay = toPrice(block.match(/\bdata-csa-c-price-to-pay="([\d,]+(?:\.\d+)?)"/)?.[1])
+  if (toPay !== null) return toPay
+
+  const label = block.match(
+    new RegExp(`${idAttr('apex-pricetopay-accessibility-label')}[^>]*>\\s*\\$([\\d,]+\\.\\d{2})\\s*<`),
+  )?.[1]
+  if (label) return toPrice(label)
+
+  // a-price spans, price-to-pay first; list/strike prices (a-text-price) never count.
+  // Each span's markup runs to the next a-price span.
+  const opens = [...block.matchAll(/<span\b[^>]*\sclass="([^"]*)"/g)].filter(m => classList(m[1]).includes('a-price'))
+  const spans = opens
+    .map((m, i) => ({ cls: classList(m[1]), seg: block.slice(m.index, opens[i + 1]?.index ?? block.length) }))
+    .filter(s => !s.cls.includes('a-text-price'))
+  const isToPay = (s: { cls: string[] }) => s.cls.includes('priceToPay') || s.cls.includes('apex-pricetopay-value')
+  for (const s of [...spans.filter(isToPay), ...spans.filter(s => !isToPay(s))]) {
+    const v = aPriceValue(s.seg)
+    if (v !== null) return v
+  }
+  if (opens.length > 0) return null
+
+  // Older markup: bare a-offscreen without an a-price wrapper.
+  return toPrice(block.match(/class="a-offscreen"[^>]*>\s*\$([\d,]+\.\d{2})\s*</)?.[1])
+}
+
 function parsePrice(html: string): number | null {
   for (const id of PRICE_BLOCK_IDS) {
     const found = new RegExp(idAttr(id)).exec(html)
     if (!found) continue
-    const section = html.slice(found.index, found.index + PRICE_BLOCK_SPAN)
-    const m = section.match(/class="a-offscreen"[^>]*>\s*\$([\d,]+\.\d{2})\s*</)
-    return m ? parseFloat(m[1].replace(/,/g, '')) : null
+    // Start at the '<' of the element's opening tag so its own <div is counted.
+    const price = priceInBlock(blockAt(html, html.lastIndexOf('<', found.index)))
+    if (price !== null) return price
   }
   return null
 }
