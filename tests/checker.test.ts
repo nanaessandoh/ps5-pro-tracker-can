@@ -236,3 +236,19 @@ it('records failed alerts and skipped cycles into stats', async () => {
   expect(stats.recordSkip).toHaveBeenCalledOnce()
   expect(stats.recordAlert).toHaveBeenCalledWith(expect.any(Number), 'Slow', false)
 })
+
+it('records only the first line of an error (no Playwright call log or ANSI codes)', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { StockOrchestrator } = await import('../src/checker.ts')
+  const stats = makeStatsSpy()
+  const err = new Error(
+    'page.goto: net::ERR_NETWORK_IO_SUSPENDED at www.costco.ca/p/-/4201007359\n' +
+    'Call log:\n\u001b[2m - navigating to "www.costco.ca/p/-/4201007359"\u001b[22m\n',
+  )
+  const orch = new StockOrchestrator([{ name: 'Costco', url: 'x', check: vi.fn().mockRejectedValue(err) }], 1200, stats as any)
+  await orch.runCycle()
+  expect(stats.recordResult.mock.calls[0][2]).toEqual({
+    kind: 'error',
+    message: 'page.goto: net::ERR_NETWORK_IO_SUSPENDED at www.costco.ca/p/-/4201007359',
+  })
+})

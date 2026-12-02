@@ -1,10 +1,12 @@
+import { errorSummary } from './errors.ts'
 import { sendAlert } from './notify.ts'
 import type { CycleStats } from './stats.ts'
 import type { RetailerChecker } from './types.ts'
 
 type StatsSink = Pick<CycleStats, 'recordCycle' | 'recordSkip' | 'recordResult' | 'recordAlert'>
 
-const errMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
+// First line only: Playwright errors append a multi-line call log with ANSI codes.
+const errMessage = errorSummary
 
 export class StockOrchestrator {
   private state: Map<string, boolean>

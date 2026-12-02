@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "start": "caffeinate -s tsx src/index.ts",
-    "amazon": "caffeinate -s tsx src/amazon/index.ts",
+    "start": "caffeinate -is tsx src/index.ts",
+    "amazon": "caffeinate -is tsx src/amazon/index.ts",
     "amazon:login": "tsx scripts/spike-amazon-detector.ts login",
     "test": "vitest run --passWithNoTests"
   },

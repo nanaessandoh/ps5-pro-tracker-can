@@ -1,4 +1,4 @@
-import { errorSummary } from './errors.ts'
+import { errorSummary } from '../errors.ts'
 import 'dotenv/config'
 import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'

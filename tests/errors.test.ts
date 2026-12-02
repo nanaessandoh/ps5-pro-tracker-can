@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { errorSummary } from '../../src/amazon/errors.ts'
+import { errorSummary } from '../src/errors.ts'
 
 const PLAYWRIGHT_TIMEOUT =
   'apiRequestContext.get: Timeout 8000ms exceeded.\n' +

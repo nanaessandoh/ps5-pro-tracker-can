@@ -1,4 +1,4 @@
-import { errorSummary } from './errors.ts'
+import { errorSummary } from '../errors.ts'
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
 import {

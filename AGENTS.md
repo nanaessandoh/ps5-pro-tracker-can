@@ -21,6 +21,7 @@ src/
   types.ts          — StockResult (incl. optional blocked flag), RetailerChecker interfaces
   notify.ts         — sendNotification({title, message, priority?, tags?, click?}); sendAlert(result) = stock alert at priority 5
   browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); blocks images/fonts/media, relaunches on crash
+  errors.ts         — errorSummary: first line of an error only, ANSI stripped (Playwright call logs carry headers/cookies); use for every notify/log/stat
   jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
   config.ts         — parsePollInterval (validates POLL_INTERVAL_MS)
   watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
@@ -32,7 +33,7 @@ src/
   index.ts          — entry point, polling loop, graceful shutdown
   retailers/
     bestbuy.ts      — axios, availability API + live price from offers API (bbyca seller only); env price is fallback
-    walmart.ts      — axios, JSON-LD parsing
+    walmart.ts      — axios, JSON-LD parsing; on 429 returns blocked and pauses requests (Retry-After, default 5m, max 30m)
     staples.ts      — Playwright, JSON-LD parsing
     ebgames.ts      — Playwright, JSON-LD parsing
     costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
@@ -41,7 +42,6 @@ src/
     config.ts       — parseAmazonConfig (AMAZON_* env validation)
     parse.ts        — product page and checkout summary parsing
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
-    errors.ts       — errorSummary: first line of an error only (Playwright call logs carry session cookies); use for every notify/log
     buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
     session.ts      — Playwright persistent Chrome profile + checkout driver
     watcher.ts      — AmazonWatcher: polling, backoff, rate limit, lock handling, notifications

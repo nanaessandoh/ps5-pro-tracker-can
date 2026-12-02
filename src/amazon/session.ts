@@ -1,4 +1,4 @@
-import { errorSummary } from './errors.ts'
+import { errorSummary } from '../errors.ts'
 import { chromium, type BrowserContext, type Page } from 'playwright'
 import { homedir } from 'node:os'
 import { join } from 'node:path'

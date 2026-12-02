@@ -1,4 +1,4 @@
-import { vi, it, expect, beforeEach } from 'vitest'
+import { vi, it, expect, beforeEach, afterEach, describe } from 'vitest'
 import axios from 'axios'
 
 vi.mock('axios')
@@ -87,4 +87,85 @@ it('flags blocked:true on bot-block and blocked falsy on a real page', async () 
   expect((await walmartChecker.check()).blocked).toBe(true)
   vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/OutOfStock', 850) })
   expect((await walmartChecker.check()).blocked).toBeFalsy()
+})
+
+function rateLimited(retryAfter?: string) {
+  return Object.assign(new Error('Request failed with status code 429'), {
+    response: { status: 429, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter } },
+  })
+}
+
+describe('429 rate limit', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-02T12:00:00Z'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('returns blocked:true instead of throwing, and warns', async () => {
+    vi.mocked(axios.get).mockRejectedValue(rateLimited())
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    const result = await walmartChecker.check()
+    expect(result).toMatchObject({ inStock: false, price: null, blocked: true })
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('[Walmart CA]'))
+  })
+
+  it('skips requests for 5 minutes by default, then tries again', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce(rateLimited())
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    await walmartChecker.check()
+    vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/InStock', 850) })
+
+    vi.advanceTimersByTime(4 * 60_000)
+    expect(await walmartChecker.check()).toMatchObject({ inStock: false, price: null, blocked: true })
+    expect(axios.get).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(60_000)
+    expect(await walmartChecker.check()).toMatchObject({ inStock: true, price: 850 })
+    expect(axios.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('honours Retry-After in seconds', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce(rateLimited('600'))
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    await walmartChecker.check()
+    vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/InStock', 850) })
+
+    vi.advanceTimersByTime(9 * 60_000)
+    await walmartChecker.check()
+    expect(axios.get).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(60_000)
+    await walmartChecker.check()
+    expect(axios.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('honours Retry-After as an HTTP date', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce(rateLimited(new Date('2026-12-02T12:02:00Z').toUTCString()))
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    await walmartChecker.check()
+    vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/InStock', 850) })
+
+    vi.advanceTimersByTime(2 * 60_000)
+    await walmartChecker.check()
+    expect(axios.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('caps a huge Retry-After at 30 minutes', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce(rateLimited('86400'))
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    await walmartChecker.check()
+    vi.mocked(axios.get).mockResolvedValue({ data: makeHtml('https://schema.org/InStock', 850) })
+
+    vi.advanceTimersByTime(30 * 60_000)
+    await walmartChecker.check()
+    expect(axios.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('still throws other HTTP errors', async () => {
+    vi.mocked(axios.get).mockRejectedValue(Object.assign(new Error('Request failed with status code 500'), { response: { status: 500, headers: {} } }))
+    const { walmartChecker } = await import('../../src/retailers/walmart.ts')
+    await expect(walmartChecker.check()).rejects.toThrow('500')
+  })
 })
