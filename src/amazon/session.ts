@@ -1,3 +1,4 @@
+import { errorSummary } from './errors.ts'
 import { chromium, type BrowserContext, type Page } from 'playwright'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -74,7 +75,7 @@ function makeDriver(pages: PageSource): CheckoutDriver {
 
         await boxed(btn.click({ timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'click Buy Now')
       } catch (e) {
-        console.warn('Amazon Buy Now click failed:', e instanceof Error ? e.message : e)
+        console.warn('Amazon Buy Now click failed:', errorSummary(e))
         return 'unknown'
       }
 

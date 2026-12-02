@@ -156,6 +156,13 @@ describe('attemptPurchase', () => {
     expect(driver.clickBuyNow).not.toHaveBeenCalled()
   })
 
+  it('error reasons keep only the first line (no Playwright call log / cookies)', async () => {
+    const { driver, run } = setup()
+    driver.openProduct.mockRejectedValue(new Error('page.goto: Timeout\nCall log:\n  - cookie: x=SECRET'))
+    const o = await run()
+    expect(o).toMatchObject({ kind: 'aborted', reason: 'error before order: page.goto: Timeout' })
+  })
+
   it('popup -> popup, nothing else clicked', async () => {
     const { driver, lock, run } = setup({ buyNow: 'popup' })
     expect(await run()).toEqual({ kind: 'popup', asin: ASIN })

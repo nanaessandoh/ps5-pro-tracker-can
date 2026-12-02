@@ -1,3 +1,4 @@
+import { errorSummary } from './errors.ts'
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
 import type { PurchaseOutcome } from './buyer.ts'
@@ -28,7 +29,7 @@ type Sticky = 'loggedOut' | 'dryRunLatched'
 type Fetched = { asin: string; state: ProductState } | { asin: string; error: unknown }
 
 const link = (asin: string) => `https://www.amazon.ca/dp/${asin}`
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const errMsg = errorSummary
 
 export class AmazonWatcher {
   private readonly deps: WatcherDeps

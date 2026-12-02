@@ -1,3 +1,4 @@
+import { errorSummary } from './errors.ts'
 import 'dotenv/config'
 import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'
@@ -18,7 +19,7 @@ let config: ReturnType<typeof parseAmazonConfig>
 try {
   config = parseAmazonConfig(process.env)
 } catch (err) {
-  console.error(`Error: ${(err as Error).message}`)
+  console.error(`Error: ${errorSummary(err)}`)
   process.exit(1)
 }
 
@@ -29,7 +30,7 @@ try {
   session = await openSession()
 } catch (err) {
   console.error(
-    `Error: could not open the Amazon browser session: ${(err as Error).message}\n` +
+    `Error: could not open the Amazon browser session: ${errorSummary(err)}\n` +
       `Only one process can use ${PROFILE_DIR} at a time. Close any other Chrome window or ` +
       'process using that profile (including a running `npm run amazon` or `npm run amazon:login`) and retry.',
   )
@@ -111,7 +112,7 @@ process.on('SIGHUP', () => { void shutdown('SIGHUP (terminal closed)', 0) })
 
 function onCrash(kind: string, err: unknown): void {
   console.error(`${kind}:`, err)
-  const msg = err instanceof Error ? err.message : String(err)
+  const msg = errorSummary(err)
   void pingHealthcheck(config.healthcheckUrl, '/fail')
   void shutdown(`crash — ${kind}: ${msg}`.slice(0, 200), 1)
 }

@@ -324,6 +324,25 @@ describe('AmazonWatcher', () => {
     })
   })
 
+  it('fetch-failing alert and logs never include the Playwright call log (cookies)', async () => {
+    const leak = () => new Error('apiRequestContext.get: Timeout 8000ms exceeded.\nCall log:\n  - cookie: session-token=SECRET')
+    const s = setup({ pages: { [A1]: leak(), [A2]: leak() } })
+    await s.w.tick(); await s.w.tick(); await s.w.tick()
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Fetch Failing')!
+    expect(n.message).toContain('Timeout 8000ms exceeded.')
+    expect(n.message).not.toContain('SECRET')
+    const logged = vi.mocked(console.warn).mock.calls.flat().join(' ')
+    expect(logged).not.toContain('SECRET')
+  })
+
+  it('purchase error reason drops the call log', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: new Error('page.click: Timeout\nCall log:\n  - cookie: x=SECRET') })
+    await s.w.tick()
+    const n = s.notified.find((x) => x.title === '🛒 Amazon Auto-Buy Attempt Failed')!
+    expect(n.message).toContain('page.click: Timeout')
+    expect(n.message).not.toContain('SECRET')
+  })
+
   it('notify rejection does not throw from tick', async () => {
     const s = setup({
       pages: { [A1]: BUYABLE_A1 },

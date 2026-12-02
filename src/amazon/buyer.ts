@@ -1,3 +1,4 @@
+import { errorSummary } from './errors.ts'
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
 import {
@@ -28,7 +29,7 @@ export type PurchaseOutcome =
   | { kind: 'uncertain'; asin: string; reason: string }
 
 const CONFIRMATION_TIMEOUT_MS = 30000
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = errorSummary
 
 type Gate = { ok: true; summary: CheckoutSummary } | { ok: false; outcome: PurchaseOutcome }
 

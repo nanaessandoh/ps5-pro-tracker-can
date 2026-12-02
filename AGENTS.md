@@ -41,6 +41,7 @@ src/
     config.ts       — parseAmazonConfig (AMAZON_* env validation)
     parse.ts        — product page and checkout summary parsing
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
+    errors.ts       — errorSummary: first line of an error only (Playwright call logs carry session cookies); use for every notify/log
     buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
     session.ts      — Playwright persistent Chrome profile + checkout driver
     watcher.ts      — AmazonWatcher: polling, backoff, rate limit, lock handling, notifications
