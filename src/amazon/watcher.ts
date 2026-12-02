@@ -99,8 +99,21 @@ export class AmazonWatcher {
       this.lockedNotified = false
     }
 
-    const settled = await Promise.allSettled(config.asins.map((a) => fetchProduct(a)))
+    const ms: number[] = []
+    const settled = await Promise.allSettled(
+      config.asins.map(async (a, i) => {
+        const start = this.now()
+        try {
+          return await fetchProduct(a)
+        } finally {
+          ms[i] = this.now() - start
+        }
+      }),
+    )
     const t = this.now()
+    console.log(
+      `[amazon] fetch ${settled.map((r, i) => `${config.asins[i]} ${ms[i]}ms ${r.status === 'fulfilled' ? 'ok' : 'failed'}`).join(', ')}`,
+    )
     const fetched: Fetched[] = settled.map((r, i) =>
       r.status === 'fulfilled'
         ? { asin: config.asins[i], state: parseProductPage(r.value) }

@@ -343,6 +343,21 @@ describe('AmazonWatcher', () => {
     expect(n.message).not.toContain('SECRET')
   })
 
+  it('logs one line per tick with each fetch duration and result', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const s = setup({ pages: { [A2]: new Error('timeout') } })
+    s.fetchProduct.mockImplementation(async (asin: string) => {
+      if (asin === A1) s.clock.advance(532)
+      if (asin === A2) throw new Error('timeout')
+      return OOS
+    })
+    await s.w.tick()
+    const lines = log.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('[amazon] fetch'))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(`${A1} 532ms ok`)
+    expect(lines[0]).toMatch(new RegExp(`${A2} \\d+ms failed`))
+  })
+
   it('notify rejection does not throw from tick', async () => {
     const s = setup({
       pages: { [A1]: BUYABLE_A1 },
