@@ -27,8 +27,9 @@ export function parseAmazonConfig(env: NodeJS.ProcessEnv): AmazonConfig {
   let pollMs = 10000
   if (!unset(env.AMAZON_POLL_MS)) {
     const n = Number(env.AMAZON_POLL_MS)
-    if (!Number.isInteger(n) || n < 5000) {
-      throw new Error(`AMAZON_POLL_MS must be a whole number >= 5000, got "${env.AMAZON_POLL_MS}"`)
+    // 0 = no wait between checks (owner's choice, 2026-12-04). Blocks still back off (watcher).
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error(`AMAZON_POLL_MS must be a whole number >= 0, got "${env.AMAZON_POLL_MS}"`)
     }
     pollMs = n
   }

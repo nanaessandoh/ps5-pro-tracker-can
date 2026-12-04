@@ -39,7 +39,7 @@ src/
     ebgames.ts      — Playwright, JSON-LD parsing
     costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
   amazon/           — separate auto-buy process (own entry point)
-    index.ts        — entry point: config, session, tick loop (setTimeout + backoff delay), notifications, shutdown
+    index.ts        — entry point: config, session, fixed-rate tick loop (setTimeout, interval counted from tick start via nextTickDelay; backoff delay), notifications, shutdown
     config.ts       — parseAmazonConfig (AMAZON_* env validation)
     parse.ts        — product page and checkout summary parsing
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)

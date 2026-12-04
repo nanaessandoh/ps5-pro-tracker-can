@@ -4,7 +4,7 @@ import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'
 import { openSession, PROFILE_DIR, type AmazonSession } from './session.ts'
 import { attemptPurchase } from './buyer.ts'
-import { AmazonWatcher } from './watcher.ts'
+import { AmazonWatcher, nextTickDelay } from './watcher.ts'
 import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
 import { createShutdown } from '../shutdown.ts'
@@ -57,6 +57,7 @@ let stopped = false
 
 async function tickLoop(): Promise<void> {
   timer = null
+  const started = Date.now()
   try {
     // A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
     const { ok } = await watcher.tick()
@@ -67,7 +68,7 @@ async function tickLoop(): Promise<void> {
   } catch (err) {
     console.error('[amazon] tick error:', err)
   }
-  if (!stopped) timer = setTimeout(() => void tickLoop(), watcher.nextDelayMs())
+  if (!stopped) timer = setTimeout(() => void tickLoop(), nextTickDelay(watcher.nextDelayMs(), Date.now() - started))
 }
 
 const held = lock.read()

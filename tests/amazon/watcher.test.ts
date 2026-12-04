@@ -136,6 +136,21 @@ describe('AmazonWatcher', () => {
     expect(s.purchase).toHaveBeenCalledTimes(4)
   })
 
+  // With AMAZON_POLL_MS=0, doubling 0 stays 0: a block must still back off.
+  it('blocked with poll 0: backoff starts at 10s, doubles to the cap, and resets to 0 when clean', async () => {
+    const s = setup({ config: { pollMs: 0 }, pages: { [A1]: BLOCKED } })
+    expect(s.w.nextDelayMs()).toBe(0)
+    const delays: number[] = []
+    for (let i = 0; i < 7; i++) {
+      await s.w.tick()
+      delays.push(s.w.nextDelayMs())
+    }
+    expect(delays).toEqual([10000, 20000, 40000, 80000, 160000, 300000, 300000])
+    s.pages[A1] = OOS
+    await s.w.tick()
+    expect(s.w.nextDelayMs()).toBe(0)
+  })
+
   it('blocked: backoff doubles to 300000 cap, one notify; clean tick resets and notifies recovered', async () => {
     const s = setup({ pages: { [A1]: BLOCKED } })
     const delays: number[] = []
@@ -455,5 +470,23 @@ describe('AmazonWatcher', () => {
     expect(text).toContain('ARMED')
     expect(text).toContain('purchase attempts: 1')
     expect(text).toContain('status: locked')
+  })
+})
+
+describe('nextTickDelay (fixed-rate polling)', () => {
+  it('counts the interval from the start of the tick, not the end', async () => {
+    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
+    expect(nextTickDelay(5000, 1400)).toBe(3600)
+  })
+
+  it('starts the next tick immediately when a tick ran longer than the interval', async () => {
+    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
+    expect(nextTickDelay(5000, 5000)).toBe(0)
+    expect(nextTickDelay(5000, 30000)).toBe(0)
+  })
+
+  it('keeps a backoff delay, minus the time already spent', async () => {
+    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
+    expect(nextTickDelay(300000, 1500)).toBe(298500)
   })
 })

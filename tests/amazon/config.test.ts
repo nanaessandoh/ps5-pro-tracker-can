@@ -24,8 +24,12 @@ describe('parseAmazonConfig', () => {
       expectPostal: 'K1A0B1',
     }))
 
-  it('rejects poll < 5000', () =>
-    expect(() => parseAmazonConfig({ AMAZON_POLL_MS: '4999' })).toThrow(/AMAZON_POLL_MS/))
+  it('rejects a negative poll', () =>
+    expect(() => parseAmazonConfig({ AMAZON_POLL_MS: '-1' })).toThrow(/AMAZON_POLL_MS/))
+
+  // 0 = no wait: the next check starts as soon as the last one finishes.
+  it('accepts poll 0 (no delay between checks)', () =>
+    expect(parseAmazonConfig({ AMAZON_POLL_MS: '0' }).pollMs).toBe(0))
 
   it.each(['5000.5', 'abc'])('rejects non-whole poll (%s)', (v) =>
     expect(() => parseAmazonConfig({ AMAZON_POLL_MS: v })).toThrow(/AMAZON_POLL_MS/))

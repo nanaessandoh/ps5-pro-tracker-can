@@ -18,6 +18,9 @@ export type WatcherStatus = 'watching' | 'backoff' | 'loggedOut' | 'locked' | 'd
 
 const TITLE = '🛒 Amazon Auto-Buy'
 const MAX_BACKOFF_MS = 300000
+// First backoff step when the poll interval is tiny or 0 (doubling 0 stays 0).
+// 10s ran an hour with no blocks in the Nov 30 spike.
+const MIN_BACKOFF_MS = 10000
 const WINDOW_MS = 24 * 3600 * 1000
 const RATE_WINDOW_MS = 10 * 60 * 1000
 const RATE_MAX = 3
@@ -27,6 +30,15 @@ const LOGGED_OUT_MESSAGE = 'Amazon session signed out. Run `npm run amazon:login
 type EventKind = 'check' | 'blocked' | 'error' | 'attempt'
 type Sticky = 'loggedOut' | 'dryRunLatched'
 type Fetched = { asin: string; state: ProductState } | { asin: string; error: unknown }
+
+/**
+ * Fixed-rate polling: the interval runs from the start of a tick, so fetch time
+ * does not stretch it (5s, not 5s + ~1.4s). Ticks never overlap: a tick longer
+ * than the interval is followed by the next one at once.
+ */
+export function nextTickDelay(intervalMs: number, elapsedMs: number): number {
+  return Math.max(0, intervalMs - elapsedMs)
+}
 
 const link = (asin: string) => `https://www.amazon.ca/dp/${asin}`
 const errMsg = errorSummary
@@ -192,7 +204,7 @@ export class AmazonWatcher {
   private async updateBackoff(blocked: boolean): Promise<void> {
     if (blocked) {
       this.backoff = true
-      this.delayMs = Math.min(this.delayMs * 2, MAX_BACKOFF_MS)
+      this.delayMs = Math.min(Math.max(this.delayMs * 2, MIN_BACKOFF_MS), MAX_BACKOFF_MS)
       if (!this.blockedNotified) {
         this.blockedNotified = true
         await this.send({
