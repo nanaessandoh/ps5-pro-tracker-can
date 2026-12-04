@@ -5,6 +5,8 @@ const never = () => new Promise<never>(() => {})
 interface LocatorOpts {
   count?: Record<string, number>
   attrs?: Record<string, string | null>
+  visible?: Record<string, boolean>
+  text?: Record<string, string>
 }
 
 function makePage(o: LocatorOpts = {}) {
@@ -15,7 +17,11 @@ function makePage(o: LocatorOpts = {}) {
       count: async () => o.count?.[sel] ?? (sel === '#buy-now-button' ? 1 : 0),
       getAttribute: async (name: string) => o.attrs?.[name] ?? null,
       click: vi.fn(async () => { clicks.push(sel) }),
-      waitFor: vi.fn(async () => {}),
+      // An explicit visible-state wait settles only for selectors marked visible.
+      waitFor: vi.fn((opts?: { state?: string }) =>
+        opts?.state === 'visible' && !o.visible?.[sel] ? never() : Promise.resolve()),
+      isVisible: async () => o.visible?.[sel] ?? false,
+      textContent: async () => o.text?.[sel] ?? null,
     }
     return l
   }
@@ -28,6 +34,7 @@ function makePage(o: LocatorOpts = {}) {
     locator: vi.fn(locator),
     waitForURL: vi.fn((_re: RegExp, _o?: unknown): Promise<void> => never()),
     waitForSelector: vi.fn((_s: string, _o?: unknown): Promise<unknown> => never()),
+    screenshot: vi.fn(async (_o?: unknown) => Buffer.from('')),
   }
 }
 
@@ -44,7 +51,10 @@ const launchPersistentContext = vi.fn(async (..._a: unknown[]) => context)
 
 vi.mock('playwright', () => ({ chromium: { launchPersistentContext: (...a: unknown[]) => launchPersistentContext(...a) } }))
 
-import { openSession, productUrl, PROFILE_DIR } from '../../src/amazon/session.ts'
+import { mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openSession, productUrl, PROFILE_DIR, PLACE_ORDER, PROCEED_TO_CHECKOUT } from '../../src/amazon/session.ts'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -186,6 +196,13 @@ describe('driver.clickBuyNow', () => {
     expect(await s.driver.clickBuyNow()).toBe('checkout')
   })
 
+  it("returns 'checkout' when the Proceed to checkout side panel appears (no URL change)", async () => {
+    page = makePage({ visible: { [PROCEED_TO_CHECKOUT]: true } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.clickBuyNow()).toBe('checkout')
+    expect(page.clicks).toEqual(['#buy-now-button'])
+  })
+
   it('currentUrl returns the page url', async () => {
     page.url.mockReturnValue('https://www.amazon.ca/checkout/p/p-1/spc')
     const s = await openSession('/tmp/p')
@@ -197,6 +214,12 @@ describe('driver.clickBuyNow', () => {
     process.on('unhandledRejection', unhandled)
     page.waitForURL.mockRejectedValue(new Error('timeout'))
     page.waitForSelector.mockRejectedValue(new Error('timeout'))
+    const base = page.locator.getMockImplementation()!
+    page.locator.mockImplementation((sel: string) => {
+      const l = base(sel) as Record<string, unknown>
+      if (sel === PROCEED_TO_CHECKOUT) l.waitFor = vi.fn(async () => { throw new Error('timeout') })
+      return l
+    })
     const s = await openSession('/tmp/p')
     expect(await s.driver.clickBuyNow()).toBe('unknown')
     await new Promise(r => setTimeout(r, 20))
@@ -254,12 +277,54 @@ describe('driver.clickBuyNow', () => {
 })
 
 describe('driver.checkoutHtml / clickPlaceOrder / waitForConfirmation', () => {
-  it('checkoutHtml waits for subtotals (15s) then returns content', async () => {
+  // Not the shimmer placeholder: it renders before the Place order button does.
+  it('checkoutHtml waits (15s) for Place order or Proceed to checkout, then returns content', async () => {
     const s = await openSession('/tmp/p')
     expect(await s.driver.checkoutHtml()).toBe('<html>page</html>')
     const l = page.locator.mock.results[0]!.value as { waitFor: ReturnType<typeof vi.fn> }
-    expect(page.locator).toHaveBeenCalledWith('#subtotals, [data-shimmer-target="ordertotals-amount"]')
+    expect(page.locator).toHaveBeenNthCalledWith(1, `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}`)
     expect(l.waitFor).toHaveBeenCalledWith(expect.objectContaining({ timeout: 15000 }))
+    expect(page.clicks).toEqual([])
+  })
+
+  // Some items show a side panel after Buy Now ("Proceed to checkout (1 item)")
+  // instead of the checkout page; Place order appears only after Proceed.
+  it('side panel: clicks Proceed to checkout once, then waits for Place order', async () => {
+    page = makePage({ visible: { [PROCEED_TO_CHECKOUT]: true }, text: { [PROCEED_TO_CHECKOUT]: 'Proceed to checkout (1 item)' } })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.checkoutHtml()).toBe('<html>page</html>')
+    expect(page.clicks).toEqual([PROCEED_TO_CHECKOUT])
+    const calls = page.locator.mock.calls.map(c => c[0])
+    expect(calls.lastIndexOf(PLACE_ORDER)).toBeGreaterThan(calls.indexOf(PROCEED_TO_CHECKOUT))
+  })
+
+  it('side panel: Proceed without an item count is still clicked', async () => {
+    page = makePage({ visible: { [PROCEED_TO_CHECKOUT]: true }, text: { [PROCEED_TO_CHECKOUT]: 'Proceed to checkout' } })
+    const s = await openSession('/tmp/p')
+    await s.driver.checkoutHtml()
+    expect(page.clicks).toEqual([PROCEED_TO_CHECKOUT])
+  })
+
+  it('does not click Proceed when Place order is already on the page', async () => {
+    page = makePage({ count: { [PLACE_ORDER]: 1 }, visible: { [PROCEED_TO_CHECKOUT]: true } })
+    const s = await openSession('/tmp/p')
+    await s.driver.checkoutHtml()
+    expect(page.clicks).toEqual([])
+  })
+
+  it('does not click Proceed for more than 1 item (would check out the whole cart)', async () => {
+    page = makePage({ visible: { [PROCEED_TO_CHECKOUT]: true }, text: { [PROCEED_TO_CHECKOUT]: 'Proceed to checkout (2 items)' } })
+    const s = await openSession('/tmp/p')
+    await s.driver.checkoutHtml()
+    expect(page.clicks).toEqual([])
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('2 items'))
+  })
+
+  it('does not click Proceed when it is not visible', async () => {
+    page = makePage({ text: { [PROCEED_TO_CHECKOUT]: 'Proceed to checkout (1 item)' } })
+    const s = await openSession('/tmp/p')
+    await s.driver.checkoutHtml()
+    expect(page.clicks).toEqual([])
   })
 
   it('clickPlaceOrder clicks once and propagates failure without retry', async () => {
@@ -363,5 +428,23 @@ describe('time boxes and fail-closed guard', () => {
     const p = s.driver.checkoutHtml()
     await vi.advanceTimersByTimeAsync(17001)
     expect(await p).toBe('<html>page</html>')
+  })
+})
+
+describe('driver.saveEvidence', () => {
+  it('writes page html and a screenshot to a private evidence dir and returns the html path', async () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'ev-')), 'evidence')
+    const s = await openSession('/tmp/p', { evidenceDir: dir })
+    const path = await s.driver.saveEvidence('no place order button')
+    expect(path).toMatch(new RegExp(`^${dir}/\\d{4}-\\d{2}-\\d{2}T[\\d-]+Z-no-place-order-button\\.html$`))
+    expect(readFileSync(path!, 'utf8')).toBe('<html>page</html>')
+    expect(page.screenshot).toHaveBeenCalledWith(expect.objectContaining({ path: path!.replace(/\.html$/, '.png'), fullPage: true }))
+    expect(statSync(dir).mode & 0o777).toBe(0o700)
+  })
+
+  it('returns null instead of throwing when the page cannot be read', async () => {
+    page.content.mockRejectedValue(new Error('gone'))
+    const s = await openSession('/tmp/p', { evidenceDir: join(mkdtempSync(join(tmpdir(), 'ev-')), 'e') })
+    expect(await s.driver.saveEvidence('x')).toBeNull()
   })
 })

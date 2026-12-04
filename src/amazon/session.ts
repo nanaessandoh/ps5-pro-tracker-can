@@ -1,17 +1,21 @@
 import { errorSummary } from '../errors.ts'
 import { chromium, type BrowserContext, type Page } from 'playwright'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { BuyNowResult, CheckoutDriver } from './buyer.ts'
 
 export const PROFILE_DIR = join(homedir(), '.ps5-amazon-chrome-profile')
+// Page HTML + screenshot of every failed attempt. Holds the delivery address and
+// card hint, so it stays local and private (0700).
+export const EVIDENCE_DIR = join(homedir(), '.ps5-amazon-debug')
 
 export const productUrl = (asin: string): string =>
   `https://www.amazon.ca/dp/${asin}?th=1&psc=1&language=en_CA`
 
 export interface AmazonSession {
   fetchProduct(asin: string): Promise<string>
-  driver: CheckoutDriver
+  driver: CheckoutDriver & Required<Pick<CheckoutDriver, 'saveEvidence'>>
   // Called once if the browser context closes (window closed, browser crashed).
   onClose(cb: () => void): void
   close(): Promise<void>
@@ -20,8 +24,15 @@ export interface AmazonSession {
 const BUY_NOW = '#buy-now-button'
 const ONE_CLICK = '#one-click-button'
 const POPUP_IFRAME = '#turbo-checkout-iframe, iframe[name*="turbo"]'
-const CHECKOUT_READY = '#subtotals, [data-shimmer-target="ordertotals-amount"]'
-const PLACE_ORDER = '#submitOrderButtonId, #placeOrder'
+export const PLACE_ORDER = '#submitOrderButtonId, #placeOrder'
+// Side panel some items show after Buy Now ("Proceed to checkout (1 item)") instead
+// of the checkout page; Place order appears only after it is clicked. page.locator()
+// stays in the main frame, so this never reaches into the quick-checkout pop-up.
+export const PROCEED_TO_CHECKOUT =
+  '#attach-sidesheet-checkout-button, input[name="proceedToRetailCheckout"], ' +
+  'a:has-text("Proceed to checkout"), button:has-text("Proceed to checkout"), span.a-button:has-text("Proceed to checkout")'
+// Not the shimmer placeholder: it renders before the Place order button does.
+const CHECKOUT_READY = `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}`
 
 const RACE_TIMEOUT_MS = 20000
 const STEP_TIMEOUT_MS = 10000
@@ -37,13 +48,32 @@ function boxed<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([p, limit]).finally(() => clearTimeout(timer))
 }
 
+// Clicks "Proceed to checkout" once when the side panel is showing and the page
+// has no Place order button, then waits for Place order. Proceed never orders.
+// Refuses a panel for more than 1 item: that would check out the whole cart.
+async function proceedFromSidePanel(page: Page): Promise<void> {
+  if ((await boxed(page.locator(PLACE_ORDER).count(), 5000, 'count')) > 0) return
+  const proceed = page.locator(PROCEED_TO_CHECKOUT).first()
+  if (!(await boxed(proceed.isVisible(), 5000, 'visible'))) return
+  const text = (await boxed(proceed.textContent({ timeout: 3000 }), 5000, 'text')) ?? ''
+  const items = text.match(/\((\d+)\s+items?\)/i)
+  if (items && Number(items[1]) !== 1) {
+    console.warn(`Amazon side panel is for ${items[1]} items; not proceeding (cart has other items)`)
+    return
+  }
+  await boxed(proceed.click({ timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'click Proceed to checkout')
+  await boxed(page.locator(PLACE_ORDER).first().waitFor({ timeout: 15000 }), 17000, 'place order after Proceed').catch(() => {})
+}
+
 // The driver's page; reopened if it was closed (e.g. the user closed the tab).
 interface PageSource {
   live(): Promise<Page>
   current(): Page
 }
 
-function makeDriver(pages: PageSource): CheckoutDriver {
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'attempt'
+
+function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driver'] {
   return {
     async openProduct(asin) {
       const page = await pages.live()
@@ -84,6 +114,8 @@ function makeDriver(pages: PageSource): CheckoutDriver {
         page.waitForURL(/\/(checkout|gp\/buy)\/|thankyou/i, { timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
         page.waitForSelector(POPUP_IFRAME, { timeout: RACE_TIMEOUT_MS }).then(() => 'popup' as const),
         page.waitForURL(/\/ap\/(signin|mfa|cvf)/, { timeout: RACE_TIMEOUT_MS }).then(() => 'signin' as const),
+        // Side panel on the product page (no URL change): checkoutHtml() clicks through it.
+        page.locator(PROCEED_TO_CHECKOUT).first().waitFor({ state: 'visible', timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
       ]
       for (const b of branches) b.catch(() => {}) // losers must not leave unhandled rejections
 
@@ -105,7 +137,22 @@ function makeDriver(pages: PageSource): CheckoutDriver {
         17000,
         'checkout ready',
       ).catch(() => {}) // parser decides what a missing summary means
+      await proceedFromSidePanel(page).catch(e => console.warn('Amazon Proceed to checkout failed:', errorSummary(e)))
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
+    },
+
+    async saveEvidence(label) {
+      try {
+        const page = await pages.live()
+        mkdirSync(evidenceDir, { recursive: true, mode: 0o700 })
+        const base = join(evidenceDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${slug(label)}`)
+        writeFileSync(`${base}.html`, await boxed(page.content(), STEP_TIMEOUT_MS, 'content'), { mode: 0o600 })
+        await boxed(page.screenshot({ path: `${base}.png`, fullPage: true }), STEP_TIMEOUT_MS, 'screenshot').catch(() => {})
+        return `${base}.html`
+      } catch (e) {
+        console.warn('Amazon evidence not saved:', errorSummary(e))
+        return null
+      }
     },
 
     currentUrl() {
@@ -132,7 +179,10 @@ function makeDriver(pages: PageSource): CheckoutDriver {
   }
 }
 
-export async function openSession(profileDir: string = PROFILE_DIR): Promise<AmazonSession> {
+export async function openSession(
+  profileDir: string = PROFILE_DIR,
+  { evidenceDir = EVIDENCE_DIR }: { evidenceDir?: string } = {},
+): Promise<AmazonSession> {
   const context: BrowserContext = await chromium.launchPersistentContext(profileDir, {
     channel: 'chrome',
     headless: false,
@@ -164,7 +214,7 @@ export async function openSession(profileDir: string = PROFILE_DIR): Promise<Ama
         await res.dispose()
       }
     },
-    driver: makeDriver(pages),
+    driver: makeDriver(pages, evidenceDir),
     onClose(cb) {
       context.on('close', () => cb())
     },

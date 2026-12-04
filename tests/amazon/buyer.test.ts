@@ -33,6 +33,7 @@ function setup(over: {
     currentUrl: vi.fn(() => over.url ?? CHECKOUT_URL),
     clickPlaceOrder: vi.fn(async () => {}),
     waitForConfirmation: vi.fn(async (_t: number) => ({ html: CONFIRM, url: CONFIRM_URL }) as { html: string; url: string } | null),
+    saveEvidence: vi.fn(async (_label: string): Promise<string | null> => '/ev/attempt.html'),
   }
   const lock = {
     read: vi.fn(() => over.lockState ?? null),
@@ -45,8 +46,57 @@ function setup(over: {
 }
 
 describe('attemptPurchase', () => {
-  beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}) })
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
   afterEach(() => { vi.restoreAllMocks() })
+
+  describe('evidence and timings', () => {
+    const logLine = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).find(l => l.includes('attempt')) ?? ''
+
+    it('failed attempt: saves evidence named after the reason and logs a timed line', async () => {
+      const { driver, run } = setup({ checkoutHtml: fx('checkout-no-placeorder.html') })
+      const out = await run()
+      expect(out).toMatchObject({ kind: 'aborted', reason: 'no place order button' })
+      expect(driver.saveEvidence).toHaveBeenCalledWith('no place order button')
+      expect(logLine()).toMatch(/^\[amazon\] \d{4}-\d{2}-\d{2}T.*Z attempt B0DGYL8TDZ: aborted — no place order button/)
+      expect(logLine()).toMatch(/product \d+ms, buyNow \d+ms, checkout \d+ms/)
+      expect(logLine()).toContain('evidence /ev/attempt.html')
+    })
+
+    it('ordered: logs the timed line but saves no evidence', async () => {
+      const { driver, run } = setup()
+      expect((await run()).kind).toBe('ordered')
+      expect(driver.saveEvidence).not.toHaveBeenCalled()
+      expect(logLine()).toContain('attempt B0DGYL8TDZ: ordered')
+    })
+
+    it('dry run and locked: no evidence', async () => {
+      const a = setup({ config: { dryRun: true } })
+      await a.run()
+      expect(a.driver.saveEvidence).not.toHaveBeenCalled()
+      const b = setup({ lockState: { state: 'placed', at: 'x', asin: ASIN, orderId: null } })
+      await b.run()
+      expect(b.driver.saveEvidence).not.toHaveBeenCalled()
+    })
+
+    it('popup and uncertain outcomes save evidence too', async () => {
+      const a = setup({ buyNow: 'popup' })
+      await a.run()
+      expect(a.driver.saveEvidence).toHaveBeenCalledWith('popup')
+      const b = setup()
+      b.driver.waitForConfirmation.mockResolvedValue(null)
+      await b.run()
+      expect(b.driver.saveEvidence).toHaveBeenCalledWith('no confirmation after Place order')
+    })
+
+    it('a failing saveEvidence does not change the outcome', async () => {
+      const { driver, run } = setup({ checkoutHtml: fx('checkout-no-placeorder.html') })
+      driver.saveEvidence.mockRejectedValue(new Error('disk full'))
+      expect(await run()).toMatchObject({ kind: 'aborted', reason: 'no place order button' })
+    })
+  })
 
   it('dry run reaches checkout and never clicks place order', async () => {
     const { driver, lock, run } = setup({ config: { dryRun: true } })

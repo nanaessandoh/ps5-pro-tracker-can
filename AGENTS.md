@@ -44,7 +44,7 @@ src/
     parse.ts        — product page and checkout summary parsing
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
     buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
-    session.ts      — Playwright persistent Chrome profile + checkout driver
+    session.ts      — Playwright persistent Chrome profile + checkout driver; clicks through the post-Buy-Now "Proceed to checkout" side panel; saveEvidence() → ~/.ps5-amazon-debug/ (0700)
     watcher.ts      — AmazonWatcher: polling, backoff, rate limit, lock handling, notifications
 ```
 
@@ -62,6 +62,7 @@ src/
 - **Dispose API responses**: every `context.request.*` response must be `dispose()`d in a `finally` after reading. Playwright otherwise keeps each body in memory (off the V8 heap) until the context closes; the Amazon process grew ~35 GB/day and was SIGKILLed by macOS.
 - **Amazon: dry run never orders**: never click Place order in dry run.
 - **Amazon: no 1-Click**: never click inside the quick-checkout pop-up or any 1-Click button; report `popup` and let the owner finish by hand.
+- **Amazon: side panel**: after Buy Now some items show a side panel with "Proceed to checkout (1 item)" instead of the checkout page. The driver may click it (main frame only, never for more than 1 item); it never orders. Every attempt that does not order saves page HTML + screenshot to `~/.ps5-amazon-debug/` and logs per-step timings.
 - **Amazon: no challenge bypass**: never click through challenge or sign-in pages; back off or notify instead.
 - **Amazon: lock first**: the one-order lock must be written (synchronously) before Place order is clicked.
 - **Imports**: use `.ts` extensions on all local imports (required by `allowImportingTsExtensions`).

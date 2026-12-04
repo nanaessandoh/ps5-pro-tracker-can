@@ -19,6 +19,8 @@ export interface CheckoutDriver {
   currentUrl(): string
   clickPlaceOrder(): Promise<void>
   waitForConfirmation(timeoutMs: number): Promise<{ html: string; url: string } | null>
+  /** Saves the current page (HTML + screenshot) for diagnosis; returns the HTML path or null. Never throws. */
+  saveEvidence?(label: string): Promise<string | null>
 }
 
 export type PurchaseOutcome =
@@ -69,17 +71,30 @@ async function placedByBuyNow(
   return { ok: false, outcome: { kind: 'uncertain', asin, reason } }
 }
 
+// Milliseconds spent in each driver step of one attempt, for the attempt log line.
+type Steps = Partial<Record<'product' | 'buyNow' | 'checkout' | 'placeOrder', number>>
+
+async function timed<T>(steps: Steps, name: keyof Steps, p: () => Promise<T>): Promise<T> {
+  const t = Date.now()
+  try {
+    return await p()
+  } finally {
+    steps[name] = Date.now() - t
+  }
+}
+
 // Everything up to (not including) the Place order click. Any throw here is
 // caught by the caller and becomes 'aborted': nothing has been ordered yet.
 async function reachCheckout(
   asin: string,
   { driver, config, lock }: { driver: CheckoutDriver; config: AmazonConfig; lock: Lock },
+  steps: Steps,
 ): Promise<Gate> {
   const abort = (reason: string): Gate => ({ ok: false, outcome: { kind: 'aborted', asin, reason } })
 
   if (lock.read() !== null) return abort('locked')
 
-  const product = parseProductPage(await driver.openProduct(asin))
+  const product = parseProductPage(await timed(steps, 'product', () => driver.openProduct(asin)))
   if (product.kind !== 'ok') return abort(`not buyable: page ${product.kind}`)
   if (!isBuyable(product, asin, config.maxItemPrice) || product.price === null) {
     return abort(
@@ -89,7 +104,7 @@ async function reachCheckout(
   }
   const livePrice = product.price
 
-  const bn = await driver.clickBuyNow()
+  const bn = await timed(steps, 'buyNow', () => driver.clickBuyNow())
   if (bn === 'popup') return { ok: false, outcome: { kind: 'popup', asin } }
   if (bn === 'signin') return abort('signin after Buy Now')
 
@@ -98,7 +113,7 @@ async function reachCheckout(
   if (THANK_YOU.test(url)) return placedByBuyNow(asin, url, { driver, lock })
   if (bn !== 'checkout') return abort('unknown page after Buy Now')
 
-  const html = await driver.checkoutHtml()
+  const html = await timed(steps, 'checkout', () => driver.checkoutHtml())
   if (parseOrderConfirmation(html, url).placed) return placedByBuyNow(asin, url, { driver, lock }, html)
 
   // Buy Now may redirect to a thank-you page while checkoutHtml() is in flight: re-check on a fresh URL.
@@ -132,15 +147,40 @@ async function reachCheckout(
   return { ok: true, summary: s }
 }
 
-export async function attemptPurchase(
-  asin: string,
-  deps: { driver: CheckoutDriver; config: AmazonConfig; lock: Lock },
-): Promise<PurchaseOutcome> {
+type Deps = { driver: CheckoutDriver; config: AmazonConfig; lock: Lock }
+
+const outcomeReason = (o: PurchaseOutcome): string | null =>
+  o.kind === 'aborted' || o.kind === 'uncertain' ? o.reason : o.kind === 'popup' ? 'popup' : null
+
+/**
+ * One purchase attempt. Logs a timestamped line with per-step timings, and saves
+ * the page (HTML + screenshot) for every attempt that did not order, so a failed
+ * checkout can be diagnosed afterwards.
+ */
+export async function attemptPurchase(asin: string, deps: Deps): Promise<PurchaseOutcome> {
+  const started = Date.now()
+  const steps: Steps = {}
+  const outcome = await runAttempt(asin, deps, steps)
+
+  const reason = outcomeReason(outcome)
+  let evidence: string | null = null
+  if (outcome.kind !== 'ordered' && outcome.kind !== 'dryRun' && reason !== 'locked') {
+    evidence = (await deps.driver.saveEvidence?.(reason ?? outcome.kind).catch(() => null)) ?? null
+  }
+  const timings = [...Object.entries(steps).map(([k, ms]) => `${k} ${ms}ms`), `total ${Date.now() - started}ms`].join(', ')
+  console.log(
+    `[amazon] ${new Date().toISOString()} attempt ${asin}: ${outcome.kind}${reason && reason !== outcome.kind ? ` — ${reason}` : ''}` +
+      ` | ${timings}${evidence ? ` | evidence ${evidence}` : ''}`,
+  )
+  return outcome
+}
+
+async function runAttempt(asin: string, deps: Deps, steps: Steps): Promise<PurchaseOutcome> {
   const { driver, config, lock } = deps
 
   let gate: Gate
   try {
-    gate = await reachCheckout(asin, deps)
+    gate = await reachCheckout(asin, deps, steps)
   } catch (e) {
     return { kind: 'aborted', asin, reason: `error before order: ${msg(e)}` }
   }
@@ -159,8 +199,10 @@ export async function attemptPurchase(
   // From here the order may exist. Never retry the click; failures are 'uncertain'.
   let placed: { placed: boolean; orderId: string | null }
   try {
-    await driver.clickPlaceOrder()
-    const conf = await driver.waitForConfirmation(CONFIRMATION_TIMEOUT_MS)
+    const conf = await timed(steps, 'placeOrder', async () => {
+      await driver.clickPlaceOrder()
+      return driver.waitForConfirmation(CONFIRMATION_TIMEOUT_MS)
+    })
     if (conf === null) return { kind: 'uncertain', asin, reason: 'no confirmation after Place order' }
     placed = parseOrderConfirmation(conf.html, conf.url)
   } catch (e) {
