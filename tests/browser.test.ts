@@ -42,7 +42,7 @@ it('relaunches after the browser disconnects (crash)', async () => {
   await closeBrowser()
 }, 30000)
 
-it('blocks image, font and media requests', async () => {
+it('does not load images', async () => {
   const hits: string[] = []
   const server = http.createServer((req, res) => {
     hits.push(req.url ?? '')

@@ -19,3 +19,17 @@ it('launches Chromium with Playwright signal handlers disabled', async () => {
     handleSIGHUP: false,
   }))
 })
+
+// Playwright 1.65 keeps unfinished context.route() handlers in
+// CRBrowserContext._routesInFlight, and each one retains its closed page
+// (requests, frames, injected scripts): ~2.3 MB per cycle, OOM after ~27h.
+// Images are disabled with a Chromium flag instead of request interception.
+it('disables images with a launch flag and never installs a route handler (memory leak)', async () => {
+  vi.resetModules()
+  const context = { route: vi.fn().mockResolvedValue(undefined), browser: () => null }
+  launch.mockResolvedValue({ newContext: vi.fn().mockResolvedValue(context), on: vi.fn(), close: vi.fn() })
+  const { getBrowser } = await import('../src/browser.ts')
+  await getBrowser()
+  expect(launch.mock.calls.at(-1)![0].args).toContain('--blink-settings=imagesEnabled=false')
+  expect(context.route).not.toHaveBeenCalled()
+})

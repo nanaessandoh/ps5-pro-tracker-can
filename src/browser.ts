@@ -4,9 +4,12 @@ import type { BrowserContext } from 'playwright'
 
 chromium.use(StealthPlugin())
 
-// Checkers only parse HTML/JSON-LD, so skip heavy subresources.
+// Checkers only parse HTML/JSON-LD, so skip images. Do it with a Chromium flag,
+// not context.route(): Playwright keeps unfinished route handlers in
+// _routesInFlight, each retaining its closed page, and the heap grew ~2.3 MB
+// per cycle until the process ran out of memory after ~27h.
 // Scripts and stylesheets stay allowed — Cloudflare challenges need them.
-const BLOCKED_RESOURCE_TYPES = new Set(['image', 'font', 'media'])
+const LAUNCH_ARGS = ['--no-sandbox', '--disable-dev-shm-usage', '--blink-settings=imagesEnabled=false']
 
 // Cache the promise, not the instance, so concurrent first calls share one launch.
 let pending: Promise<BrowserContext> | null = null
@@ -14,7 +17,7 @@ let pending: Promise<BrowserContext> | null = null
 async function launch(): Promise<BrowserContext> {
   const browser = await chromium.launch({
     headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    args: LAUNCH_ARGS,
     // Playwright's defaults call process.exit(130) on these signals, which
     // kills the app before the "stopped" notification is sent. index.ts owns
     // signal handling and closes the browser itself.
@@ -23,9 +26,6 @@ async function launch(): Promise<BrowserContext> {
     handleSIGHUP: false,
   })
   const context = await browser.newContext()
-  await context.route('**/*', route =>
-    BLOCKED_RESOURCE_TYPES.has(route.request().resourceType()) ? route.abort() : route.continue()
-  )
   // Crash or external close: drop the cached instance so the next call relaunches.
   browser.on('disconnected', () => {
     if (current === context) {
