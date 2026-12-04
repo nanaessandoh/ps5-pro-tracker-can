@@ -88,7 +88,7 @@ it('sets a request timeout on the ntfy POST', async () => {
   expect(vi.mocked(axios.post).mock.calls[0][2]).toMatchObject({ timeout: expect.any(Number) })
 })
 
-it('sendNotification publishes title/message with given priority and tags, default 3', async () => {
+it('sendNotification publishes title/message with given priority and tags, default 4 (high: Android plays sound)', async () => {
   process.env.NTFY_TOPIC = 'test-topic'
   vi.mocked(axios.post).mockResolvedValue({ status: 200 })
   const { sendNotification } = await import('../src/notify.ts')
@@ -97,7 +97,7 @@ it('sendNotification publishes title/message with given priority and tags, defau
     topic: 'test-topic',
     title: '✅ PS5 Tracker Alive',
     message: 'Last 24h: 1440 cycles',
-    priority: 3,
+    priority: 4,
     tags: ['white_check_mark'],
   })
 })

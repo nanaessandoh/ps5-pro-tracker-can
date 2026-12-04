@@ -5,6 +5,8 @@
   "scripts": {
     "start": "caffeinate -is tsx src/index.ts",
     "amazon": "caffeinate -is tsx src/amazon/index.ts",
+    "service:install": "scripts/launchd/install.sh",
+    "service:uninstall": "scripts/launchd/uninstall.sh",
     "amazon:login": "tsx scripts/spike-amazon-detector.ts login",
     "test": "vitest run --passWithNoTests"
   },

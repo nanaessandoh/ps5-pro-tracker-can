@@ -55,6 +55,11 @@ export class AmazonWatcher {
     this.delayMs = deps.config.pollMs
   }
 
+  /** True while a tick (fetches and any purchase) is in progress. */
+  busy(): boolean {
+    return this.running
+  }
+
   nextDelayMs(): number {
     return this.delayMs
   }
@@ -200,7 +205,7 @@ export class AmazonWatcher {
       this.backoff = false
       this.blockedNotified = false
       this.delayMs = this.deps.config.pollMs
-      await this.send({ title: `${TITLE} Recovered`, message: 'Amazon pages load normally again.', priority: 3 })
+      await this.send({ title: `${TITLE} Recovered`, message: 'Amazon pages load normally again.', priority: 4 })
     }
   }
 

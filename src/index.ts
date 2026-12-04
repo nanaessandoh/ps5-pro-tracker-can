@@ -4,7 +4,8 @@ import { closeBrowser } from './browser.ts'
 import { scheduleHeartbeat } from './heartbeat.ts'
 import { sendNotification } from './notify.ts'
 import { CycleStats } from './stats.ts'
-import { parsePollInterval } from './config.ts'
+import { parseMemoryLimits, parsePollInterval } from './config.ts'
+import { formatMemory, startMemoryGuard } from './memory.ts'
 import { startStallWatchdog } from './watchdog.ts'
 import { createShutdown } from './shutdown.ts'
 import { pingHealthcheck } from './healthcheck.ts'
@@ -24,8 +25,10 @@ const STALL_THRESHOLD_MS = 60 * 60 * 1000 // 1 hour
 const HEALTHCHECK_PING_URL = process.env.HEALTHCHECK_PING_URL || undefined
 
 let POLL_INTERVAL_MS: number
+let MEMORY_LIMITS: ReturnType<typeof parseMemoryLimits>
 try {
   POLL_INTERVAL_MS = parsePollInterval(process.env.POLL_INTERVAL_MS)
+  MEMORY_LIMITS = parseMemoryLimits(process.env)
 } catch (err) {
   console.error(`Error: ${(err as Error).message}`)
   process.exit(1)
@@ -42,7 +45,7 @@ scheduleHeartbeat(lastCycleRef, stats)
 sendNotification({
   title: '🟢 PS5 Tracker Started',
   message: `Checking ${checkers.length} retailers every ${Math.round(POLL_INTERVAL_MS / 1000)}s`,
-  priority: 3,
+  priority: 4,
   tags: ['green_circle'],
 }).catch(err => console.error('Startup notification failed:', err))
 
@@ -72,7 +75,7 @@ const shutdown = createShutdown({
   notify: async (reason) => {
     await sendNotification({
       title: '🛑 PS5 Tracker Stopped',
-      message: `Reason: ${reason}\n\n${stats.summary(Date.now())}`,
+      message: `Reason: ${reason}\n\n${stats.summary(Date.now())}\n\n${formatMemory()}`,
       priority: 4,
       tags: ['stop_sign'],
     })
@@ -80,10 +83,20 @@ const shutdown = createShutdown({
   cleanup: async () => {
     clearInterval(intervalId)
     stopWatchdog()
+    stopMemoryGuard()
     await closeBrowser()
   },
   exit: code => process.exit(code),
   timeoutMs: 5000,
+})
+
+// Planned restart before the OS or V8 kills us; launchd KeepAlive starts it again.
+const stopMemoryGuard = startMemoryGuard({
+  ...MEMORY_LIMITS,
+  checkEveryMs: 60_000,
+  label: 'PS5 Tracker',
+  notify: sendNotification,
+  restart: reason => { void shutdown(`${reason} — restarting`, 1) },
 })
 
 process.on('SIGINT', () => { console.log('\nShutting down...'); void shutdown('SIGINT (Ctrl+C)', 0) })

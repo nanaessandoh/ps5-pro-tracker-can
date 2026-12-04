@@ -23,7 +23,8 @@ src/
   browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); images off via --blink-settings launch flag, relaunches on crash
   errors.ts         — errorSummary: first line of an error only, ANSI stripped (Playwright call logs carry headers/cookies); use for every notify/log/stat
   jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
-  config.ts         — parsePollInterval (validates POLL_INTERVAL_MS)
+  config.ts         — parsePollInterval, parseMemoryLimits (validate POLL_INTERVAL_MS, MEMORY_WARN_MB/MEMORY_RESTART_MB)
+  memory.ts         — formatMemory (heartbeat/stop messages); startMemoryGuard: warn at MEMORY_WARN_MB, planned restart at MEMORY_RESTART_MB (Amazon defers while watcher.busy())
   watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
   shutdown.ts       — idempotent notify → cleanup → exit for signals and crashes
   healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)
@@ -54,7 +55,7 @@ src/
 - **Bot-block fallback**: if a checker cannot find product data, return `{ inStock: false, price: null, blocked: true }` and `console.warn` — never throw. Use `parseProductJsonLd(...).found` for JSON-LD retailers.
 - **Never bypass bot checks**: do not click through or solve challenge pages (e.g. Cloudflare or CAPTCHA interstitials). Report `blocked: true` instead.
 - **Timeouts**: every axios call sets `timeout`; every Playwright `goto` sets `timeout`. A hung request must not stall the cycle.
-- **Status messages**: use `sendNotification` with priority < 5. Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
+- **Status messages**: use `sendNotification` at priority 4 (ntfy high; Android delivers ≤3 silently, which hid the 7AM heartbeat). Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
 - **No request interception on long-lived contexts**: never use `context.route()`/`page.route()` in the tracker. Playwright keeps unfinished routes in `_routesInFlight`, each retaining its closed page; this leaked ~2.3 MB/cycle and crashed the process (heap OOM) after ~27h.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
@@ -81,7 +82,13 @@ NTFY_TOPIC=<topic>          # mandatory — startup throws if missing
 POLL_INTERVAL_MS=60000      # optional, default 60000, min 10000 — invalid values exit at startup
 BESTBUY_PS5_PRO_PRICE=...   # optional fallback, used only if Best Buy's offers API fails
 HEALTHCHECK_PING_URL=...    # optional, e.g. healthchecks.io ping URL; alerts if the process dies hard
+MEMORY_WARN_MB=1500         # optional; RSS warning notification (priority 4)
+MEMORY_RESTART_MB=3000      # optional; planned restart, must be > MEMORY_WARN_MB
 ```
+
+## Running as a service (launchd)
+
+`npm run service:install` installs three LaunchAgents: `com.ps5tracker.tracker`, `com.ps5tracker.amazon` (restarted on any exit, `KeepAlive`, at most once a minute) and `com.ps5tracker.caffeinate` (`caffeinate -i`). Logs: `~/Library/Logs/ps5-tracker/`. `npm run service:uninstall` stops and removes them. Agents run `node --import tsx` directly (no tsx wrapper) so SIGTERM from launchd reaches the shutdown handler. Re-run install after changing Node versions. The memory guard's planned restart relies on `KeepAlive`; without launchd the process just exits.
 
 Signal handling is owned by `index.ts`. Keep `handleSIGINT/SIGTERM/SIGHUP: false` on the Playwright launch — Playwright's defaults `process.exit(130)` before the "stopped" notification is sent.
 

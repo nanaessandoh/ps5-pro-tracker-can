@@ -4,7 +4,7 @@ import type { StockResult } from './types.ts'
 export interface Notification {
   title: string
   message: string
-  /** ntfy priority 1 (min) – 5 (max). Default 3. */
+  /** ntfy priority 1 (min) – 5 (max). Default 4 (high): Android delivers ≤3 silently. */
   priority?: 1 | 2 | 3 | 4 | 5
   tags?: string[]
   /** Opened on tap; only sent when it is an http(s) URL. */
@@ -14,7 +14,7 @@ export interface Notification {
 // Publish as JSON to the ntfy root URL. Header-based publishing can't carry
 // UTF-8 (emoji in Title get stripped), and JSON lets us omit `click` when
 // there is no real URL.
-export async function sendNotification({ title, message, priority = 3, tags, click }: Notification): Promise<void> {
+export async function sendNotification({ title, message, priority = 4, tags, click }: Notification): Promise<void> {
   if (!process.env.NTFY_TOPIC) {
     throw new Error('NTFY_TOPIC env var not set')
   }

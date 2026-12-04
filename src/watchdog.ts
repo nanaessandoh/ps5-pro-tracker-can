@@ -43,7 +43,7 @@ export function startStallWatchdog(
         await sendNotification({
           title: '✅ PS5 Tracker Recovered',
           message: `Cycles resumed\nLast cycle: ${lastCycleRef.timestamp!.toISOString()}`,
-          priority: 3,
+          priority: 4,
           tags: ['white_check_mark'],
         })
       }

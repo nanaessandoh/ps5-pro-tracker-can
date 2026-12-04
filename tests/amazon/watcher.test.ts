@@ -69,6 +69,21 @@ describe('AmazonWatcher', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('busy() is true only while a tick (fetch or purchase) is running', async () => {
+    const s = setup({ pages: { [A1]: BUYABLE_A1 } })
+    let busyDuringPurchase: boolean | null = null
+    s.purchase.mockImplementation(async (asin: string) => {
+      busyDuringPurchase = s.w.busy()
+      return { kind: 'aborted', asin, reason: 'test' }
+    })
+    expect(s.w.busy()).toBe(false)
+    const tick = s.w.tick()
+    expect(s.w.busy()).toBe(true)
+    await tick
+    expect(busyDuringPurchase).toBe(true)
+    expect(s.w.busy()).toBe(false)
+  })
+
   it('out of stock: fetches both ASINs, no purchase', async () => {
     const s = setup()
     await s.w.tick()
@@ -138,7 +153,7 @@ describe('AmazonWatcher', () => {
     expect(s.w.nextDelayMs()).toBe(10000)
     expect(s.w.status()).toBe('watching')
     expect(s.titles()).toEqual(['🛒 Amazon Auto-Buy Blocked', '🛒 Amazon Auto-Buy Recovered'])
-    expect(s.notified[1].priority).toBe(3)
+    expect(s.notified[1].priority).toBe(4)
 
     await s.w.tick()
     expect(s.titles()).toHaveLength(2)

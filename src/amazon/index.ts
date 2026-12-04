@@ -9,6 +9,8 @@ import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
 import { createShutdown } from '../shutdown.ts'
 import { pingHealthcheck } from '../healthcheck.ts'
+import { parseMemoryLimits } from '../config.ts'
+import { formatMemory, startMemoryGuard } from '../memory.ts'
 
 if (!process.env.NTFY_TOPIC) {
   console.error('Error: NTFY_TOPIC env var is not set. Copy .env.example to .env and configure it.')
@@ -16,8 +18,10 @@ if (!process.env.NTFY_TOPIC) {
 }
 
 let config: ReturnType<typeof parseAmazonConfig>
+let memoryLimits: ReturnType<typeof parseMemoryLimits>
 try {
   config = parseAmazonConfig(process.env)
+  memoryLimits = parseMemoryLimits(process.env)
 } catch (err) {
   console.error(`Error: ${errorSummary(err)}`)
   process.exit(1)
@@ -79,7 +83,7 @@ sendNotification({
     `Interval: ${Math.round(config.pollMs / 1000)}s`,
     lockLine,
   ].join('\n'),
-  priority: 3,
+  priority: 4,
   tags: ['shopping_cart'],
 }).catch(err => console.error('Startup notification failed:', err))
 
@@ -89,7 +93,7 @@ const shutdown = createShutdown({
   notify: async reason => {
     await sendNotification({
       title: '🛒 Amazon Auto-Buy Stopped',
-      message: `Reason: ${reason}\n\n${watcher.summary(Date.now())}`,
+      message: `Reason: ${reason}\n\n${watcher.summary(Date.now())}\n\n${formatMemory()}`,
       priority: 4,
       tags: ['stop_sign'],
     })
@@ -97,10 +101,22 @@ const shutdown = createShutdown({
   cleanup: async () => {
     stopped = true
     if (timer) clearTimeout(timer)
+    stopMemoryGuard()
     await session.close()
   },
   exit: code => process.exit(code),
   timeoutMs: 5000,
+})
+
+// Planned restart before macOS kills us; launchd KeepAlive starts it again.
+// Never mid-tick: a tick may be placing an order.
+const stopMemoryGuard = startMemoryGuard({
+  ...memoryLimits,
+  checkEveryMs: 60_000,
+  label: 'Amazon Auto-Buy',
+  notify: sendNotification,
+  canRestart: () => !watcher.busy(),
+  restart: reason => { void shutdown(`${reason} — restarting`, 1) },
 })
 
 // A closed browser window or crashed browser cannot buy anything: stop loudly.

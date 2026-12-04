@@ -1,4 +1,5 @@
 import cron from 'node-cron'
+import { formatMemory } from './memory.ts'
 import { sendNotification } from './notify.ts'
 
 /** Daily 7AM (Toronto) liveness message with a summary of the last 24h. */
@@ -16,12 +17,13 @@ export function scheduleHeartbeat(
 
       const lines = [`Last cycle: ${lastSeen}`]
       if (stats) lines.push('', stats.summary(Date.now()))
+      lines.push('', formatMemory())
 
       try {
         await sendNotification({
           title,
           message: lines.join('\n'),
-          priority: 2,
+          priority: 4,
           tags: ['white_check_mark'],
         })
       } catch (err) {

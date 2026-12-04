@@ -37,7 +37,7 @@ it('sends a non-urgent notification with last cycle time and the 24h summary', a
   expect(n.message).toContain('Last cycle: 2026-11-28T10:00:00')
   expect(n.message).toContain('Last 24h: 1440 cycles, avg 5.2s')
   expect(n.message).toContain('No stock seen')
-  expect(n.priority).toBeLessThan(5)
+  expect(n.priority).toBe(4) // ntfy low (≤3) is silent on Android
 })
 
 it('still sends when no stats are provided and no cycles have run', async () => {
@@ -57,4 +57,10 @@ it('uses a custom title when given', async () => {
   const { sendNotification } = await import('../src/notify.ts')
   await fireHeartbeat({ timestamp: null }, undefined, '🛒 Amazon Auto-Buy Alive')
   expect(sendNotification).toHaveBeenCalledWith(expect.objectContaining({ title: '🛒 Amazon Auto-Buy Alive' }))
+})
+
+it('includes process memory in the report', async () => {
+  const { sendNotification } = await import('../src/notify.ts')
+  await fireHeartbeat({ timestamp: null })
+  expect(vi.mocked(sendNotification).mock.calls[0][0].message).toMatch(/Memory: rss \d+ MB, heap \d+ MB, buffers \d+ MB/)
 })

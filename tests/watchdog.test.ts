@@ -55,6 +55,7 @@ it('sends a recovery notice when cycles resume, then can alert again', async () 
   await vi.advanceTimersByTimeAsync(MIN)         // recovery
   expect(vi.mocked(sendNotification)).toHaveBeenCalledTimes(2)
   expect(vi.mocked(sendNotification).mock.calls[1][0].title).toContain('Recovered')
+  expect(vi.mocked(sendNotification).mock.calls[1][0].priority).toBe(4)
 
   await vi.advanceTimersByTimeAsync(HOUR + MIN) // stalls again
   expect(vi.mocked(sendNotification)).toHaveBeenCalledTimes(3)
