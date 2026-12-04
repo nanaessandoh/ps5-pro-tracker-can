@@ -31,8 +31,13 @@ export const PLACE_ORDER = '#submitOrderButtonId, #placeOrder'
 export const PROCEED_TO_CHECKOUT =
   '#attach-sidesheet-checkout-button, input[name="proceedToRetailCheckout"], ' +
   'a:has-text("Proceed to checkout"), button:has-text("Proceed to checkout"), span.a-button:has-text("Proceed to checkout")'
+// Checkout alerts: item sold out between Buy Now and checkout ("Items Out of Stock" page
+// or quantity-unavailable alert), or another item problem.
+// Neither page ever shows Place order, so stop waiting as soon as one appears.
+const CHECKOUT_ALERT =
+  '[data-messageid="ItemQuantityUnavailableCVMessage"], [data-messageid="STMA-purchase-level-message"], #checkout_portal_oos_div'
 // Not the shimmer placeholder: it renders before the Place order button does.
-const CHECKOUT_READY = `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}`
+const CHECKOUT_READY = `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}, ${CHECKOUT_ALERT}`
 
 const RACE_TIMEOUT_MS = 20000
 const STEP_TIMEOUT_MS = 10000
@@ -53,7 +58,7 @@ function boxed<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 // Refuses a panel for more than 1 item: that would check out the whole cart.
 async function proceedFromSidePanel(page: Page): Promise<void> {
   if ((await boxed(page.locator(PLACE_ORDER).count(), 5000, 'count')) > 0) return
-  const proceed = page.locator(PROCEED_TO_CHECKOUT).first()
+  const proceed = page.locator(PROCEED_TO_CHECKOUT).filter({ visible: true }).first()
   if (!(await boxed(proceed.isVisible(), 5000, 'visible'))) return
   const text = (await boxed(proceed.textContent({ timeout: 3000 }), 5000, 'text')) ?? ''
   const items = text.match(/\((\d+)\s+items?\)/i)
@@ -115,7 +120,10 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
         page.waitForSelector(POPUP_IFRAME, { timeout: RACE_TIMEOUT_MS }).then(() => 'popup' as const),
         page.waitForURL(/\/ap\/(signin|mfa|cvf)/, { timeout: RACE_TIMEOUT_MS }).then(() => 'signin' as const),
         // Side panel on the product page (no URL change): checkoutHtml() clicks through it.
-        page.locator(PROCEED_TO_CHECKOUT).first().waitFor({ state: 'visible', timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
+        page.locator(PROCEED_TO_CHECKOUT).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: RACE_TIMEOUT_MS }).then(() => {
+          console.log('[amazon] Buy Now opened the Proceed to checkout side panel')
+          return 'checkout' as const
+        }),
       ]
       for (const b of branches) b.catch(() => {}) // losers must not leave unhandled rejections
 
@@ -133,7 +141,7 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
     async checkoutHtml() {
       const page = await pages.live()
       await boxed(
-        page.locator(CHECKOUT_READY).first().waitFor({ timeout: 15000 }),
+        page.locator(CHECKOUT_READY).filter({ visible: true }).first().waitFor({ timeout: 15000 }),
         17000,
         'checkout ready',
       ).catch(() => {}) // parser decides what a missing summary means

@@ -1,7 +1,7 @@
 import { errorSummary } from '../errors.ts'
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
-import type { PurchaseOutcome } from './buyer.ts'
+import { SOLD_OUT_AT_CHECKOUT, type PurchaseOutcome } from './buyer.ts'
 import { parseProductPage, isBuyable, type ProductState } from './parse.ts'
 import type { Notification } from '../notify.ts'
 
@@ -56,6 +56,8 @@ export class AmazonWatcher {
   private blockedNotified = false
   private loggedOutNotified = false
   private purchaseTimes: number[] = []
+  // Per ASIN: no Detected/Attempt Failed notifications until this time (phantom stock).
+  private quietUntil = new Map<string, number>()
   private events: { t: number; kind: EventKind }[] = []
   private lastCheck: number | null = null
   private failedTicks = 0
@@ -232,19 +234,32 @@ export class AmazonWatcher {
     this.record(t, 'attempt')
 
     const price = state.kind === 'ok' ? state.price : null
+    const quiet = (this.quietUntil.get(asin) ?? 0) > t
     // Not awaited: purchase must start now, not after an ntfy round trip.
-    void this.send({
-      title: `${TITLE} PS5 Pro Detected`,
-      message: `${asin} buyable at $${price}\n${link(asin)}`,
-      priority: 5,
-      click: link(asin),
-    })
+    if (!quiet) {
+      void this.send({
+        title: `${TITLE} PS5 Pro Detected`,
+        message: `${asin} buyable at $${price}\n${link(asin)}`,
+        priority: 5,
+        click: link(asin),
+      })
+    }
 
     let outcome: PurchaseOutcome
     try {
       outcome = await this.deps.purchase(asin)
     } catch (err) {
       outcome = { kind: 'aborted', asin, reason: errMsg(err) }
+    }
+
+    // Phantom stock: the product page shows Buy Now but checkout says sold out. Such an
+    // attempt cannot order, so give its rate-limit slot back (a real restock needs it),
+    // and notify only the first one per ASIN in RATE_WINDOW_MS.
+    if (outcome.kind === 'aborted' && outcome.reason === SOLD_OUT_AT_CHECKOUT) {
+      const i = this.purchaseTimes.lastIndexOf(t)
+      if (i !== -1) this.purchaseTimes.splice(i, 1)
+      if (quiet) return
+      this.quietUntil.set(asin, t + RATE_WINDOW_MS)
     }
     await this.handleOutcome(outcome)
   }

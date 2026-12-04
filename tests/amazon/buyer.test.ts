@@ -52,6 +52,29 @@ describe('attemptPurchase', () => {
   })
   afterEach(() => { vi.restoreAllMocks() })
 
+  it('sold out at checkout -> aborted with a clear reason, never clicks Place order', async () => {
+    const { driver, lock, run } = setup({ checkoutHtml: fx('checkout-soldout.html') })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'sold out at checkout' })
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('"Items Out of Stock" page after Buy Now -> sold out at checkout, no lock', async () => {
+    const { lock, run } = setup({ checkoutHtml: fx('checkout-portal-oos.html'), url: 'https://www.amazon.ca/gp/buy/itemselect/handlers/display.html' })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'sold out at checkout' })
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  // 2026-12-04 false lock: Buy Now reported 'checkout' but the page was still the
+  // product page, whose session id looks like an order number.
+  it('product page after Buy Now is not a possible order (session id is not an order id)', async () => {
+    const { driver, lock, run } = setup({ checkoutHtml: fx('product-session-ids.html'), url: 'https://www.amazon.ca/dp/B0FRGMYJMG' })
+    const out = await run()
+    expect(out.kind).toBe('aborted')
+    expect(lock.writePending).not.toHaveBeenCalled()
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
   describe('evidence and timings', () => {
     const logLine = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).find(l => l.includes('attempt')) ?? ''
 

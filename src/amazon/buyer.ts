@@ -7,6 +7,7 @@ import {
   isBuyable,
   parseCheckoutPage,
   parseOrderConfirmation,
+  orderIdsIn,
   type CheckoutSummary,
 } from './parse.ts'
 
@@ -31,12 +32,13 @@ export type PurchaseOutcome =
   | { kind: 'uncertain'; asin: string; reason: string }
 
 const CONFIRMATION_TIMEOUT_MS = 30000
+/** Abort reason when checkout says the item is gone; the watcher treats it specially. */
+export const SOLD_OUT_AT_CHECKOUT = 'sold out at checkout'
 const msg = errorSummary
 
 type Gate = { ok: true; summary: CheckoutSummary } | { ok: false; outcome: PurchaseOutcome }
 
 const THANK_YOU = /thankyou/i
-const ORDER_ID = /\d{3}-\d{7}-\d{7}/
 
 // An order exists without our Place order click: write the pending lock (and the
 // order id when visible) so nothing buys again. Lock failures are logged, never thrown.
@@ -122,11 +124,13 @@ async function reachCheckout(
     return placedByBuyNow(asin, freshUrl, { driver, lock }, html)
   }
   // Not a recognisable checkout page but it carries an order id: fail closed.
-  if (!html.includes('ITEMS_TAX_EXCLUSIVE') && !parseCheckoutPage(html).placeOrderPresent && ORDER_ID.test(html)) {
+  if (!html.includes('ITEMS_TAX_EXCLUSIVE') && !parseCheckoutPage(html).placeOrderPresent && orderIdsIn(html).length > 0) {
     return placedByBuyNow(asin, freshUrl, { driver, lock }, html, 'possible order after Buy Now')
   }
 
   const s = parseCheckoutPage(html)
+  // Others reserved the stock between the product page and checkout.
+  if (s.soldOut) return abort(SOLD_OUT_AT_CHECKOUT)
   if (s.sellerIds.length !== 1) return abort('checkout line items != 1')
   if (s.sellerIds[0] !== AMAZON_CA_SELLER_ID) return abort('checkout seller not Amazon.ca')
   if (!s.placeOrderPresent) return abort('no place order button')

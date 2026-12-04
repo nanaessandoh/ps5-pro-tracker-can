@@ -125,6 +125,9 @@ export interface CheckoutSummary {
   postalCode: string | null
   paymentPresent: boolean
   placeOrderPresent: boolean
+  // Checkout says the item is gone: "the quantity you requested is no longer available",
+  // or Buy Now landed on the "Items Out of Stock" page.
+  soldOut: boolean
   // One entry per line item's "Sold by" section; '' when the section has no seller link.
   sellerIds: string[]
 }
@@ -152,15 +155,44 @@ export function parseCheckoutPage(html: string): CheckoutSummary {
   const paymentPresent = pay !== undefined && stripTags(pay).length > 0
 
   const placeOrderPresent = hasId(html, 'submitOrderButtonId') || hasId(html, 'placeOrder')
+  // Either the checkout alert or the separate "Items Out of Stock" page.
+  const soldOut = html.includes('data-messageid="ItemQuantityUnavailableCVMessage"') || hasId(html, 'checkout_portal_oos_div')
 
   const sellerIds = [...html.matchAll(/class="[^"]*\blineitem-seller-section\b[^"]*"[^>]*>([\s\S]*?)<\/p>/g)].map(
     m => m[1].match(/[?&](?:amp;)?seller=([A-Z0-9]+)/)?.[1] ?? '',
   )
-  return { itemsSubtotal, orderTotal, postalCode, paymentPresent, placeOrderPresent, sellerIds }
+  return { itemsSubtotal, orderTotal, postalCode, paymentPresent, placeOrderPresent, soldOut, sellerIds }
+}
+
+// Amazon order numbers are ###-#######-#######, but every page also carries ids of
+// that shape which are not orders: the session id (sid, session-id, in ref= links),
+// the checkout purchase id, and placeholders. A product page's session id once
+// locked the bot as "possible order" (2026-12-04).
+const ID_SHAPE = /(?<![\d-])\d{3}-\d{7}-\d{7}(?![\d-])/g
+const NOT_ORDER_CONTEXTS = [
+  /['"]sid['"]\s*:\s*['"](\d{3}-\d{7}-\d{7})/g,
+  /\bsid\s*=\s*['"](\d{3}-\d{7}-\d{7})/g,
+  /name="session-id"\s+value="(\d{3}-\d{7}-\d{7})/g,
+  /session(?:Id)?&quot;:&quot;(\d{3}-\d{7}-\d{7})/g,
+  /EWC_Cache_(\d{3}-\d{7}-\d{7})/g,
+  /\/checkout\/p\/p-(\d{3}-\d{7}-\d{7})/g,
+  /name="purchaseId"\s+value="(\d{3}-\d{7}-\d{7})/g,
+  /purchase-id="(\d{3}-\d{7}-\d{7})/g,
+]
+
+/** Order-number-shaped ids on the page, minus session/purchase ids and placeholders. */
+export function orderIdsIn(html: string): string[] {
+  const notOrders = new Set<string>()
+  for (const re of NOT_ORDER_CONTEXTS) for (const m of html.matchAll(re)) notOrders.add(m[1])
+  const ids = new Set<string>()
+  for (const [id] of html.matchAll(ID_SHAPE)) {
+    if (!notOrders.has(id) && !id.startsWith('000-0000000-')) ids.add(id)
+  }
+  return [...ids]
 }
 
 export function parseOrderConfirmation(html: string, url: string): { placed: boolean; orderId: string | null } {
   const placed = /\/thankyou|\/gp\/buy\/thankyou\//.test(url) || /Order placed, thank/i.test(html)
-  const orderId = html.match(/\d{3}-\d{7}-\d{7}/)?.[0] ?? null
+  const orderId = orderIdsIn(html)[0] ?? null
   return { placed, orderId }
 }

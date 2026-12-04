@@ -14,6 +14,7 @@ function makePage(o: LocatorOpts = {}) {
   const locator = (sel: string) => {
     const l: Record<string, unknown> = {
       first: () => l,
+      filter: vi.fn(() => l),
       count: async () => o.count?.[sel] ?? (sel === '#buy-now-button' ? 1 : 0),
       getAttribute: async (name: string) => o.attrs?.[name] ?? null,
       click: vi.fn(async () => { clicks.push(sel) }),
@@ -282,13 +283,25 @@ describe('driver.checkoutHtml / clickPlaceOrder / waitForConfirmation', () => {
     const s = await openSession('/tmp/p')
     expect(await s.driver.checkoutHtml()).toBe('<html>page</html>')
     const l = page.locator.mock.results[0]!.value as { waitFor: ReturnType<typeof vi.fn> }
-    expect(page.locator).toHaveBeenNthCalledWith(1, `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}`)
+    expect(page.locator.mock.calls[0]![0]).toContain(`${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}`)
     expect(l.waitFor).toHaveBeenCalledWith(expect.objectContaining({ timeout: 15000 }))
     expect(page.clicks).toEqual([])
   })
 
   // Some items show a side panel after Buy Now ("Proceed to checkout (1 item)")
   // instead of the checkout page; Place order appears only after Proceed.
+  // Hidden template elements match too; only a visible one means the page is ready.
+  it('checkoutHtml waits only for visible elements, and stops on a checkout error alert', async () => {
+    const s = await openSession('/tmp/p')
+    await s.driver.checkoutHtml()
+    const sel = page.locator.mock.calls[0]![0] as string
+    expect(sel).toContain('[data-messageid="ItemQuantityUnavailableCVMessage"]')
+    expect(sel).toContain('[data-messageid="STMA-purchase-level-message"]')
+    expect(sel).toContain('#checkout_portal_oos_div')
+    const l = page.locator.mock.results[0]!.value as { filter: ReturnType<typeof vi.fn> }
+    expect(l.filter).toHaveBeenCalledWith({ visible: true })
+  })
+
   it('side panel: clicks Proceed to checkout once, then waits for Place order', async () => {
     page = makePage({ visible: { [PROCEED_TO_CHECKOUT]: true }, text: { [PROCEED_TO_CHECKOUT]: 'Proceed to checkout (1 item)' } })
     const s = await openSession('/tmp/p')
@@ -423,7 +436,8 @@ describe('time boxes and fail-closed guard', () => {
 
   it('never-resolving waitFor in checkoutHtml still settles with content', async () => {
     vi.useFakeTimers()
-    page.locator = vi.fn(() => ({ first: () => ({ waitFor: () => never() }) })) as never
+    const stuck = { waitFor: () => never(), count: async () => 0, isVisible: async () => false }
+    page.locator = vi.fn(() => ({ first: () => stuck, filter: () => ({ first: () => stuck }) })) as never
     const s = await openSession('/tmp/p')
     const p = s.driver.checkoutHtml()
     await vi.advanceTimersByTimeAsync(17001)

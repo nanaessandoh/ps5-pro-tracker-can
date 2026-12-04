@@ -14,7 +14,7 @@ const BUYABLE_A2 = BUYABLE_A1.replaceAll(A1, A2)
 const OOS = fx('product-oos-thirdparty.html')
 const BLOCKED = fx('product-blocked.html')
 const LOGGEDOUT = fx('product-loggedout.html')
-const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, sellerIds: ['A3DWYIK6Y9EEQB'] }
+const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, soldOut: false, sellerIds: ['A3DWYIK6Y9EEQB'] }
 
 const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
 
@@ -118,6 +118,60 @@ describe('AmazonWatcher', () => {
     const s = setup({ config: { asins: [A2, A1] }, pages: { [A1]: BUYABLE_A1, [A2]: BUYABLE_A2 } })
     await s.w.tick()
     expect(s.purchase).toHaveBeenCalledWith(A2)
+  })
+
+  // Phantom stock (2026-12-04): the product page shows Buy Now but checkout says
+  // sold out. Those attempts cannot order, so they must not use up the 3-per-10-min
+  // budget a real restock needs.
+  describe('sold out at checkout', () => {
+    const soldOut = (asin: string) => ({ kind: 'aborted' as const, asin, reason: 'sold out at checkout' })
+
+    it('does not count toward the rate limit', async () => {
+      const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: soldOut(A1) })
+      for (let i = 0; i < 6; i++) {
+        await s.w.tick()
+        s.clock.advance(10_000)
+      }
+      expect(s.purchase).toHaveBeenCalledTimes(6)
+      expect(vi.mocked(console.warn).mock.calls.filter((c) => String(c[0]).includes('rate limited'))).toHaveLength(0)
+    })
+
+    it('other failures still count: rate limited after 3', async () => {
+      const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: { kind: 'aborted', asin: A1, reason: 'no place order button' } })
+      for (let i = 0; i < 5; i++) {
+        await s.w.tick()
+        s.clock.advance(10_000)
+      }
+      expect(s.purchase).toHaveBeenCalledTimes(3)
+    })
+
+    it('notifies the first sold-out attempt, then stays quiet for that ASIN for 10 minutes', async () => {
+      const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: soldOut(A1) })
+      await s.w.tick()
+      expect(s.titles()).toEqual(['🛒 Amazon Auto-Buy PS5 Pro Detected', '🛒 Amazon Auto-Buy Attempt Failed'])
+      for (let i = 0; i < 5; i++) {
+        s.clock.advance(10_000)
+        await s.w.tick()
+      }
+      expect(s.purchase).toHaveBeenCalledTimes(6)
+      expect(s.titles()).toHaveLength(2)
+
+      s.clock.advance(10 * 60_000)
+      await s.w.tick()
+      expect(s.titles()).toHaveLength(4)
+    })
+
+    it('an order during the quiet period is still notified', async () => {
+      const s = setup({ pages: { [A1]: BUYABLE_A1 }, outcome: soldOut(A1) })
+      await s.w.tick()
+      s.purchase.mockImplementation(async (asin: string) => {
+        s.setLock({ state: 'placed', at: 'x', asin, orderId: '702-1234567-1234567' })
+        return { kind: 'ordered', asin, orderId: '702-1234567-1234567', summary: SUMMARY }
+      })
+      s.clock.advance(10_000)
+      await s.w.tick()
+      expect(s.titles()).toContain('🛒 Amazon Auto-Buy ORDER PLACED')
+    })
   })
 
   it('max 3 purchases per 10 min, one rate-limit warn per tick', async () => {

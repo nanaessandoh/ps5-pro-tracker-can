@@ -41,11 +41,11 @@ src/
   amazon/           — separate auto-buy process (own entry point)
     index.ts        — entry point: config, session, fixed-rate tick loop (setTimeout, interval counted from tick start via nextTickDelay; backoff delay), notifications, shutdown
     config.ts       — parseAmazonConfig (AMAZON_* env validation)
-    parse.ts        — product page and checkout summary parsing
+    parse.ts        — product page and checkout summary parsing; soldOut (quantity-unavailable alert or "Items Out of Stock" page); orderIdsIn excludes session/purchase ids (same ###-#######-####### shape)
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
     buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
     session.ts      — Playwright persistent Chrome profile + checkout driver; clicks through the post-Buy-Now "Proceed to checkout" side panel; saveEvidence() → ~/.ps5-amazon-debug/ (0700)
-    watcher.ts      — AmazonWatcher: polling, backoff, rate limit, lock handling, notifications
+    watcher.ts      — AmazonWatcher: polling, backoff, rate limit (3 attempts/10 min; 'sold out at checkout' attempts exempt, notified once per ASIN per 10 min), lock handling, notifications
 ```
 
 ## Development Rules
