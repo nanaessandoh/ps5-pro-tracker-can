@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.useRealTimers()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   page = makePage()
-  request.get.mockResolvedValue({ text: async () => '<body>ok</body>' })
+  request.get.mockResolvedValue({ text: async () => '<body>ok</body>', dispose: vi.fn() })
 })
 
 describe('openSession', () => {
@@ -86,9 +86,27 @@ describe('openSession', () => {
   })
 
   it('fetchProduct returns body even on non-2xx', async () => {
-    request.get.mockResolvedValue({ text: async () => 'captcha' })
+    request.get.mockResolvedValue({ text: async () => 'captcha', dispose: vi.fn() })
     const s = await openSession('/tmp/p')
     expect(await s.fetchProduct('A')).toBe('captcha')
+  })
+
+  // Playwright keeps every APIResponse body (off the V8 heap) until dispose():
+  // ~35 GB/day at a 5s poll, and macOS SIGKILLed the process after ~24h.
+  it('fetchProduct disposes the response after reading it', async () => {
+    const dispose = vi.fn()
+    request.get.mockResolvedValue({ text: async () => 'x', dispose })
+    const s = await openSession('/tmp/p')
+    await s.fetchProduct('A')
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  it('fetchProduct disposes the response even when reading the body fails', async () => {
+    const dispose = vi.fn()
+    request.get.mockResolvedValue({ text: async () => { throw new Error('read failed') }, dispose })
+    const s = await openSession('/tmp/p')
+    await expect(s.fetchProduct('A')).rejects.toThrow('read failed')
+    expect(dispose).toHaveBeenCalledOnce()
   })
 
   it('close closes the context', async () => {

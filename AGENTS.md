@@ -20,7 +20,7 @@ Each retailer is an independent module implementing `RetailerChecker` (`src/type
 src/
   types.ts          — StockResult (incl. optional blocked flag), RetailerChecker interfaces
   notify.ts         — sendNotification({title, message, priority?, tags?, click?}); sendAlert(result) = stock alert at priority 5
-  browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); blocks images/fonts/media, relaunches on crash
+  browser.ts        — singleton Playwright BrowserContext (getBrowser / closeBrowser); images off via --blink-settings launch flag, relaunches on crash
   errors.ts         — errorSummary: first line of an error only, ANSI stripped (Playwright call logs carry headers/cookies); use for every notify/log/stat
   jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
   config.ts         — parsePollInterval (validates POLL_INTERVAL_MS)
@@ -55,8 +55,10 @@ src/
 - **Never bypass bot checks**: do not click through or solve challenge pages (e.g. Cloudflare or CAPTCHA interstitials). Report `blocked: true` instead.
 - **Timeouts**: every axios call sets `timeout`; every Playwright `goto` sets `timeout`. A hung request must not stall the cycle.
 - **Status messages**: use `sendNotification` with priority < 5. Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
+- **No request interception on long-lived contexts**: never use `context.route()`/`page.route()` in the tracker. Playwright keeps unfinished routes in `_routesInFlight`, each retaining its closed page; this leaked ~2.3 MB/cycle and crashed the process (heap OOM) after ~27h.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
+- **Dispose API responses**: every `context.request.*` response must be `dispose()`d in a `finally` after reading. Playwright otherwise keeps each body in memory (off the V8 heap) until the context closes; the Amazon process grew ~35 GB/day and was SIGKILLed by macOS.
 - **Amazon: dry run never orders**: never click Place order in dry run.
 - **Amazon: no 1-Click**: never click inside the quick-checkout pop-up or any 1-Click button; report `popup` and let the owner finish by hand.
 - **Amazon: no challenge bypass**: never click through challenge or sign-in pages; back off or notify instead.

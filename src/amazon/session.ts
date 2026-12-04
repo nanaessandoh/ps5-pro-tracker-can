@@ -156,7 +156,13 @@ export async function openSession(profileDir: string = PROFILE_DIR): Promise<Ama
         timeout: 8000,
         headers: { 'Accept-Language': 'en-CA,en;q=0.9' },
       })
-      return res.text() // non-2xx still returns body; the parser classifies it
+      try {
+        return await res.text() // non-2xx still returns body; the parser classifies it
+      } finally {
+        // Playwright keeps every response body (off the V8 heap) until dispose():
+        // without this, memory grew ~35 GB/day and macOS SIGKILLed the process.
+        await res.dispose()
+      }
     },
     driver: makeDriver(pages),
     onClose(cb) {
