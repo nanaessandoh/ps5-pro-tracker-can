@@ -6,9 +6,9 @@ Polls 5 Canadian retailers every 60 seconds for PS5 Pro availability and sends a
 
 | Retailer | Method |
 |---|---|
-| Best Buy CA | Availability API (`/ecomm-api/availability/products`) + live price from offers API (`/api/offers/v1/products/{sku}/offers`) |
+| Best Buy CA | Availability API (`/ecomm-api/availability/products`): online shipping + store pickup at nearby stores, and live price from offers API (`/api/offers/v1/products/{sku}/offers`) |
 | Walmart CA | axios + JSON-LD embedded in product page |
-| Staples CA | Playwright + JSON-LD (Cloudflare-protected) |
+| Staples CA | Playwright + JSON-LD (Cloudflare-protected), and store pickup from the inventory API (`api.staples.ca/ecommerce/inventory/v2.0/request`) |
 | EB Games CA | Playwright + JSON-LD (Cloudflare-protected) |
 | Costco CA | Playwright + JSON-LD, two bundle URLs checked in parallel |
 
@@ -32,6 +32,8 @@ Edit `.env`:
 NTFY_TOPIC=PS5_PRO_TRKR_CAN      # required — must match your ntfy subscription
 POLL_INTERVAL_MS=60000           # optional — ms between polls (default 60000, min 10000)
 BESTBUY_PS5_PRO_PRICE=1099.99    # optional — fallback only, used if Best Buy's offers API fails
+BESTBUY_STORE_IDS=               # optional — store IDs for pickup stock (default: Ottawa + Gatineau)
+STAPLES_POSTAL_CODES=            # optional — postal codes for Staples pickup stock (default: Ottawa + Gatineau)
 HEALTHCHECK_PING_URL=            # optional — dead-man's switch, see below
 ```
 
@@ -156,6 +158,8 @@ npm run amazon    # start the Amazon.ca auto-buy (dry run by default)
 ## Notes
 
 - **Best Buy CA**: price comes live from Best Buy Canada's own offer (marketplace sellers are ignored). `BESTBUY_PS5_PRO_PRICE` is only a fallback when that API fails; if it's unset too, the price is unknown and no alert is sent.
+- **Best Buy CA store pickup**: stores restock locally (e.g. Monday drops) while online stays sold out. The tracker counts pickup stock at the watched stores as in stock, and the alert names each store, its quantity, and "in store only" when it can't be reserved online. Default stores: Ottawa (Rideau Centre 184, Ottawa East 940, St Laurent 183, Ottawa West 928, Bayshore 177, Orleans 627, Barrhaven 402, Kanata 975) and Gatineau (Promenades Gatineau 263, Gatineau 972). To watch other stores, find their `locationId` at `https://www.bestbuy.ca/api/v2/json/locations?lang=en-CA&postalCode=<postal code>` and set `BESTBUY_STORE_IDS`.
+- **Staples CA store pickup**: same idea as Best Buy. Each postal code in `STAPLES_POSTAL_CODES` returns the 5 nearest stores; the default `K1P 1J1,K2V 1A5,K1C 2L9` covers all 10 Ottawa and Gatineau stores (Bank St x2, Donald St, Campeau Dr, Merivale Rd, Marketplace Ave, Carling Ave, Tenth Line Rd, and two in Gatineau). Quebec postal codes return no stores. The alert lists each store's address and quantity. The price still comes from the product page, so if that page is bot-blocked the price is unknown and no alert is sent that cycle.
 - **Costco CA**: checks two bundle URLs — grey camo DualSense bundle (~$1,189) and disc drive bundle (~$1,194). Both are within the $1,200 limit. One URL failing doesn't hide an in-stock result from the other.
 - **Amazon CA**: not part of the stock tracker (bot-check pages on almost every cycle). It is handled by the separate auto-buy process, see the Amazon.ca auto-buy section.
 - **Overlapping cycles**: if a cycle is still running when the next one is due, the new one is skipped (counted as `skipped` in the summary).

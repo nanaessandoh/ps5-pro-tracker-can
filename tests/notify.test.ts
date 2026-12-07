@@ -62,6 +62,14 @@ it('includes retailer, price and URL in the message', async () => {
   expect(message).toContain('https://bestbuy.ca/product')
 })
 
+it('puts the result detail (e.g. store pickup) between the price and the URL', async () => {
+  process.env.NTFY_TOPIC = 'test-topic'
+  vi.mocked(axios.post).mockResolvedValue({ status: 200 })
+  const { sendAlert } = await import('../src/notify.ts')
+  await sendAlert({ retailer: 'Best Buy CA', inStock: true, price: 1049.99, url: 'https://bestbuy.ca/product', detail: 'Pickup: Kanata (3)' })
+  expect(lastPayload().message).toBe('Best Buy CA — $1049.99\nPickup: Kanata (3)\nhttps://bestbuy.ca/product')
+})
+
 it('message does not contain $null when price is null (heartbeat case)', async () => {
   process.env.NTFY_TOPIC = 'test-topic'
   vi.mocked(axios.post).mockResolvedValue({ status: 200 })
