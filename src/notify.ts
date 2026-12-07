@@ -29,6 +29,7 @@ export async function sendNotification({ title, message, priority = 4, tags, cli
 /** Stock alert: max priority + siren tag. Use sendNotification for status messages. */
 export async function sendAlert(result: StockResult, title = '🚨 PS5 Pro IN STOCK'): Promise<void> {
   const priceDisplay = result.price !== null ? ` — $${result.price}` : ''
-  const message = `${result.retailer}${priceDisplay}\n${result.url}`.trim()
+  const detail = result.detail ? `\n${result.detail}` : ''
+  const message = `${result.retailer}${priceDisplay}${detail}\n${result.url}`.trim()
   await sendNotification({ title, message, priority: 5, tags: ['rotating_light'], click: result.url })
 }

@@ -33,7 +33,7 @@ src/
   heartbeat.ts      — daily 7AM America/Toronto cron; sends last cycle time + 24h summary
   index.ts          — entry point, polling loop, graceful shutdown
   retailers/
-    bestbuy.ts      — axios, availability API + live price from offers API (bbyca seller only); env price is fallback
+    bestbuy.ts      — axios, availability API (online shipping + store pickup at BESTBUY_STORE_IDS, default Ottawa/Gatineau) + live price from offers API (bbyca seller only); env price is fallback
     walmart.ts      — axios, JSON-LD parsing; on 429 returns blocked and pauses requests (Retry-After, default 5m, max 30m)
     staples.ts      — Playwright, JSON-LD parsing
     ebgames.ts      — Playwright, JSON-LD parsing
@@ -82,6 +82,7 @@ In `.env`:
 NTFY_TOPIC=<topic>          # mandatory — startup throws if missing
 POLL_INTERVAL_MS=60000      # optional, default 60000, min 10000 — invalid values exit at startup
 BESTBUY_PS5_PRO_PRICE=...   # optional fallback, used only if Best Buy's offers API fails
+BESTBUY_STORE_IDS=...       # optional store IDs for pickup stock (comma or pipe separated); default Ottawa + Gatineau
 HEALTHCHECK_PING_URL=...    # optional, e.g. healthchecks.io ping URL; alerts if the process dies hard
 MEMORY_WARN_MB=1500         # optional; RSS warning notification (priority 4)
 MEMORY_RESTART_MB=3000      # optional; planned restart, must be > MEMORY_WARN_MB

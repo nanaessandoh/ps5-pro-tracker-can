@@ -36,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.BESTBUY_PS5_PRO_PRICE
+  delete process.env.BESTBUY_STORE_IDS
 })
 
 it('returns inStock:true and price from env when shipping.purchasable is true', async () => {
@@ -169,4 +170,110 @@ it('does not retry the availability API on a 4xx response', async () => {
   const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
   await expect(bestBuyChecker.check()).rejects.toThrow('403')
   expect(availabilityCalls).toBe(1)
+})
+
+// Store pickup: the availability API reports per-store stock only when given
+// store IDs (`locations`) and the vnd.bestbuy.standardproduct accept type.
+const OTTAWA_GATINEAU = '184|940|183|928|177|627|402|975|263|972'
+
+const store = (locationKey: string, name: string, quantityOnHand: number, o: Record<string, unknown> = {}) => ({
+  locationKey, name, quantityOnHand, hasInventory: quantityOnHand > 0, isReservable: quantityOnHand > 0, ...o,
+})
+
+const pickupResponse = (pickup: Record<string, unknown>, shippingPurchasable = false) => ({
+  data: {
+    availabilities: [{
+      sku: '19492009',
+      shipping: { purchasable: shippingPurchasable, status: shippingPurchasable ? 'InStock' : 'SoldOutOnline' },
+      pickup,
+    }]
+  }
+})
+
+function availabilityCall() {
+  const call = vi.mocked(axios.get).mock.calls.find(([url]) => !String(url).includes('/offers'))
+  if (!call) throw new Error('availability API not called')
+  return call[1] as { params?: Record<string, string>; headers?: Record<string, string> }
+}
+
+it('asks for stock at the Ottawa and Gatineau stores by default', async () => {
+  routeGets({ offers: [bbOffer()], availability: outOfStockResponse })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  await bestBuyChecker.check()
+  const config = availabilityCall()
+  expect(config.params?.locations).toBe(OTTAWA_GATINEAU)
+  expect(config.params?.skus).toBe('19492009')
+  expect(config.headers?.Accept).toBe('application/vnd.bestbuy.standardproduct.v1+json')
+})
+
+it('uses BESTBUY_STORE_IDS when set (comma or pipe separated)', async () => {
+  process.env.BESTBUY_STORE_IDS = '975, 940|627'
+  routeGets({ offers: [bbOffer()], availability: outOfStockResponse })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  await bestBuyChecker.check()
+  expect(availabilityCall().params?.locations).toBe('975|940|627')
+})
+
+it('is in stock when a nearby store has inventory even though online is sold out', async () => {
+  routeGets({
+    offers: [bbOffer()],
+    availability: pickupResponse({
+      purchasable: true,
+      status: 'InStock',
+      locations: [store('184', 'Best Buy Express Rideau Centre', 0), store('975', 'Kanata', 3)],
+    }),
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.inStock).toBe(true)
+  expect(result.price).toBe(1049.99)
+  expect(result.detail).toBe('Pickup: Kanata (3)')
+})
+
+it('lists every store with stock and flags stock that cannot be reserved online', async () => {
+  routeGets({
+    offers: [bbOffer()],
+    availability: pickupResponse({
+      purchasable: true,
+      status: 'InStock',
+      locations: [store('940', 'Ottawa East', 2), store('972', 'Gatineau', 1, { isReservable: false })],
+    }),
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.detail).toBe('Pickup: Ottawa East (2), Gatineau (1, in store only)')
+})
+
+it('is in stock when pickup is purchasable even without a per-store list', async () => {
+  routeGets({ offers: [bbOffer()], availability: pickupResponse({ purchasable: true, status: 'InStock' }) })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.inStock).toBe(true)
+  expect(result.detail).toBe('Pickup available')
+})
+
+it('is out of stock when every store has zero on hand', async () => {
+  routeGets({
+    offers: [bbOffer()],
+    availability: pickupResponse({
+      purchasable: false,
+      status: 'OutOfStock',
+      locations: [store('184', 'Best Buy Express Rideau Centre', 0), store('975', 'Kanata', 0)],
+    }),
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.inStock).toBe(false)
+  expect(result.detail).toBeUndefined()
+})
+
+it('says online shipping when it ships, alongside any store pickup', async () => {
+  routeGets({
+    offers: [bbOffer()],
+    availability: pickupResponse({ purchasable: true, status: 'InStock', locations: [store('928', 'Ottawa West', 4)] }, true),
+  })
+  const { bestBuyChecker } = await import('../../src/retailers/bestbuy.ts')
+  const result = await bestBuyChecker.check()
+  expect(result.inStock).toBe(true)
+  expect(result.detail).toBe('Online: ships\nPickup: Ottawa West (4)')
 })
