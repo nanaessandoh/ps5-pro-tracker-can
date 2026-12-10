@@ -39,13 +39,17 @@ src/
     ebgames.ts      — Playwright, JSON-LD parsing
     costco.ts       — Playwright, JSON-LD, two URLs in parallel (allSettled)
   amazon/           — separate auto-buy process (own entry point)
-    index.ts        — entry point: config, session, fixed-rate tick loop (setTimeout, interval counted from tick start via nextTickDelay; backoff delay), notifications, shutdown
-    config.ts       — parseAmazonConfig (AMAZON_* env validation)
+    index.ts        — entry point: config, session (parks Chrome on the product page), startTicker loop, bank-check alert, notifications, shutdown
+    config.ts       — parseAmazonConfig (AMAZON_* env validation; BUY_MODES browser/hybrid/direct, default hybrid)
+    stream.ts       — createBuyBoxScanner (end of the #addToCart form, chunk-safe) + readUntil (stops reading there, cancels the body)
+    ticker.ts       — startTicker: up to maxInFlight ticks, started delayMs() apart (re-read each start, min 50 ms)
+    forms.ts        — parseForm / buyNowForm (#addToCart as Chrome submits Buy Now: button formaction, quantity 1, delivery-address inputs) / placeOrderForm (#spc-form); null for 1-Click or an action off amazon.ca
+    test-args.ts    — parseTestArgs for scripts/amazon-test-buy.ts
     parse.ts        — product page and checkout summary parsing; soldOut (quantity-unavailable alert or "Items Out of Stock" page); orderIdsIn excludes session/purchase ids (same ###-#######-####### shape)
     lock.ts         — one-order lock file (~/.ps5-amazon-purchased)
-    buyer.ts        — attemptPurchase state machine, dry run, CheckoutDriver interface
-    session.ts      — Playwright persistent Chrome profile + checkout driver; clicks through the post-Buy-Now "Proceed to checkout" side panel; saveEvidence() → ~/.ps5-amazon-debug/ (0700)
-    watcher.ts      — AmazonWatcher: polling, backoff, rate limit (3 attempts/10 min; 'sold out at checkout' attempts exempt, notified once per ASIN per 10 min), lock handling, notifications
+    buyer.ts        — attemptPurchase(asin, productHtml, deps): checks the HTML that found stock, then the buy mode (browser: progressive product load + Buy Now click; hybrid: Chrome posts buyNowForm; direct: Node posts Buy Now and Place order); one shared checkout gate; bank check → onBankCheck + wait AMAZON_VERIFY_WAIT_MS; dry run; CheckoutDriver interface
+    session.ts      — Playwright persistent Chrome profile + checkout driver; fetchProduct = Node fetch with Chrome's cookies + user agent, streamed and cut at the buy box; submitBuyNow (page.evaluate form post), requestBuyNow/requestPlaceOrder (context.request, disposed), waitAfterPlaceOrder (thank-you vs bank check); clicks through the post-Buy-Now "Proceed to checkout" side panel; saveEvidence() → ~/.ps5-amazon-debug/ (0700)
+    watcher.ts      — AmazonWatcher: parallel-safe ticks (AMAZON_PARALLEL_CHECKS in flight, one purchase at a time), backoff (a check started before a block never ends it), nextDelayMs = max(poll, avg check / parallel), rate limit (3 attempts/10 min; 'sold out at checkout' attempts exempt, notified once per ASIN per 10 min), lock handling, notifications, bankCheckNotification
 ```
 
 ## Development Rules
@@ -60,11 +64,16 @@ src/
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
 - **Dispose API responses**: every `context.request.*` response must be `dispose()`d in a `finally` after reading. Playwright otherwise keeps each body in memory (off the V8 heap) until the context closes; the Amazon process grew ~35 GB/day and was SIGKILLed by macOS.
-- **Amazon: dry run never orders**: never click Place order in dry run.
+- **Amazon: dry run never orders**: never click or POST Place order in dry run.
+- **Amazon: buy modes**: `AMAZON_BUY_MODE` = `browser` | `hybrid` (default) | `direct`. Hybrid and direct submit only `submit.buy-now` of `#addToCart` (from `buyNowForm`, never a 1-Click form); direct also posts `#spc-form` Place order. Forms post only to `https://www.amazon.ca`. Every mode runs the same checkout gate before Place order.
+- **Amazon: streamed checks**: `fetchProduct` reads the product page only to the end of `#addToCart` and cancels the rest; stream readers are always cancelled in `finally`.
+- **Amazon: bank check**: when Amazon shows "Verify payment" (3-D Secure, `#pmts-form-continue`) after Place order, send the priority-5 "Enter Bank PIN" alert and wait up to `AMAZON_VERIFY_WAIT_MS` for the confirmation. Never automate the PIN; the owner enters it.
+- **Amazon: parallel checks**: `AMAZON_PARALLEL_CHECKS` (1-4, default 1) raises the check rate; raise it only after an hour-long run shows no blocks.
 - **Amazon: no 1-Click**: never click inside the quick-checkout pop-up or any 1-Click button; report `popup` and let the owner finish by hand.
 - **Amazon: side panel**: after Buy Now some items show a side panel with "Proceed to checkout (1 item)" instead of the checkout page. The driver may click it (main frame only, never for more than 1 item); it never orders. Every attempt that does not order saves page HTML + screenshot to `~/.ps5-amazon-debug/` and logs per-step timings.
 - **Amazon: no challenge bypass**: never click through challenge or sign-in pages; back off or notify instead.
-- **Amazon: lock first**: the one-order lock must be written (synchronously) before Place order is clicked.
+- **Amazon: lock first**: the one-order lock must be written (synchronously) before Place order is clicked or posted.
+- **Amazon: test buys**: `npm run amazon:test-buy -- --asin <ASIN> --mode <browser|hybrid|direct> --max-price <N> [--live]` runs one timed attempt on any item. Stop the agent first (`launchctl bootout gui/$(id -u)/com.ps5tracker.amazon`; one Chrome profile, one process). It uses its own lock (`~/.ps5-amazon-test-lock`), never the real one. Dry run unless `--live`; confirm every live run with the owner.
 - **Imports**: use `.ts` extensions on all local imports (required by `allowImportingTsExtensions`).
 
 ## Testing
