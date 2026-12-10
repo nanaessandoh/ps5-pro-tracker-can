@@ -4,7 +4,8 @@ import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'
 import { openSession, PROFILE_DIR, type AmazonSession } from './session.ts'
 import { attemptPurchase } from './buyer.ts'
-import { AmazonWatcher, nextTickDelay } from './watcher.ts'
+import { AmazonWatcher } from './watcher.ts'
+import { startTicker } from './ticker.ts'
 import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
 import { createShutdown } from '../shutdown.ts'
@@ -44,7 +45,7 @@ try {
 const watcher = new AmazonWatcher({
   config,
   fetchProduct: asin => session.fetchProduct(asin),
-  purchase: asin => attemptPurchase(asin, { driver: session.driver, config, lock }),
+  purchase: (asin, _html) => attemptPurchase(asin, { driver: session.driver, config, lock }),
   lock,
   notify: sendNotification,
 })
@@ -52,23 +53,13 @@ const watcher = new AmazonWatcher({
 const lastTickRef: { timestamp: Date | null } = { timestamp: null }
 scheduleHeartbeat(lastTickRef, { summary: now => watcher.summary(now) }, '🛒 Amazon Auto-Buy Alive')
 
-let timer: ReturnType<typeof setTimeout> | null = null
-let stopped = false
-
-async function tickLoop(): Promise<void> {
-  timer = null
-  const started = Date.now()
-  try {
-    // A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
-    const { ok } = await watcher.tick()
-    if (ok) {
-      lastTickRef.timestamp = new Date()
-      void pingHealthcheck(config.healthcheckUrl)
-    }
-  } catch (err) {
-    console.error('[amazon] tick error:', err)
+// A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
+async function tick(): Promise<void> {
+  const { ok } = await watcher.tick()
+  if (ok) {
+    lastTickRef.timestamp = new Date()
+    void pingHealthcheck(config.healthcheckUrl)
   }
-  if (!stopped) timer = setTimeout(() => void tickLoop(), nextTickDelay(watcher.nextDelayMs(), Date.now() - started))
 }
 
 const held = lock.read()
@@ -82,13 +73,16 @@ sendNotification({
     `Mode: ${config.dryRun ? 'DRY RUN' : 'ARMED'}`,
     `ASINs: ${config.asins.join(', ')}`,
     `Interval: ${Math.round(config.pollMs / 1000)}s`,
+    `Buy mode: ${config.buyMode}`,
+    `Parallel checks: ${config.parallelChecks}`,
     lockLine,
   ].join('\n'),
   priority: 4,
   tags: ['shopping_cart'],
 }).catch(err => console.error('Startup notification failed:', err))
 
-void tickLoop()
+// Up to AMAZON_PARALLEL_CHECKS checks in flight, started nextDelayMs() apart.
+const ticker = startTicker({ tick, maxInFlight: config.parallelChecks, delayMs: () => watcher.nextDelayMs() })
 
 const shutdown = createShutdown({
   notify: async reason => {
@@ -100,8 +94,7 @@ const shutdown = createShutdown({
     })
   },
   cleanup: async () => {
-    stopped = true
-    if (timer) clearTimeout(timer)
+    ticker.stop()
     stopMemoryGuard()
     await session.close()
   },
