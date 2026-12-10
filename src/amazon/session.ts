@@ -4,14 +4,22 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { BuyNowResult, CheckoutDriver } from './buyer.ts'
+import { createBuyBoxScanner, readUntil } from './stream.ts'
 
 export const PROFILE_DIR = join(homedir(), '.ps5-amazon-chrome-profile')
 // Page HTML + screenshot of every failed attempt. Holds the delivery address and
 // card hint, so it stays local and private (0700).
 export const EVIDENCE_DIR = join(homedir(), '.ps5-amazon-debug')
 
+export const AMAZON_ORIGIN = 'https://www.amazon.ca'
 export const productUrl = (asin: string): string =>
-  `https://www.amazon.ca/dp/${asin}?th=1&psc=1&language=en_CA`
+  `${AMAZON_ORIGIN}/dp/${asin}?th=1&psc=1&language=en_CA`
+
+// Whole check, body included: a hung request must not stall the watcher.
+const CHECK_TIMEOUT_MS = 8000
+
+export const cookieHeader = (cookies: { name: string; value: string }[]): string =>
+  cookies.map(c => `${c.name}=${c.value}`).join('; ')
 
 export interface AmazonSession {
   fetchProduct(asin: string): Promise<string>
@@ -208,19 +216,25 @@ export async function openSession(
     current: () => page,
   }
 
+  // Checks go out as Chrome would sign them: its cookies (read per check, so they stay
+  // current) and its user agent (read once).
+  const userAgent = String(await boxed(page.evaluate(() => navigator.userAgent), STEP_TIMEOUT_MS, 'user agent'))
+
   return {
+    // Node fetch, not context.request: only fetch can stream. Reading stops at the end
+    // of the buy box (#addToCart); readUntil cancels the rest of the body.
     async fetchProduct(asin) {
-      const res = await context.request.get(productUrl(asin), {
-        timeout: 8000,
-        headers: { 'Accept-Language': 'en-CA,en;q=0.9' },
+      const res = await fetch(productUrl(asin), {
+        headers: {
+          Cookie: cookieHeader(await context.cookies(AMAZON_ORIGIN)),
+          'User-Agent': userAgent,
+          'Accept-Language': 'en-CA,en;q=0.9',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
       })
-      try {
-        return await res.text() // non-2xx still returns body; the parser classifies it
-      } finally {
-        // Playwright keeps every response body (off the V8 heap) until dispose():
-        // without this, memory grew ~35 GB/day and macOS SIGKILLed the process.
-        await res.dispose()
-      }
+      if (res.body === null) return '' // non-2xx still returns a body; the parser classifies it
+      return (await readUntil(res.body, createBuyBoxScanner())).html
     },
     driver: makeDriver(pages, evidenceDir),
     onClose(cb) {

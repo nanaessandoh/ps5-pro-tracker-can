@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const never = () => new Promise<never>(() => {})
 
@@ -36,6 +36,7 @@ function makePage(o: LocatorOpts = {}) {
     waitForURL: vi.fn((_re: RegExp, _o?: unknown): Promise<void> => never()),
     waitForSelector: vi.fn((_s: string, _o?: unknown): Promise<unknown> => never()),
     screenshot: vi.fn(async (_o?: unknown) => Buffer.from('')),
+    evaluate: vi.fn(async (..._a: unknown[]): Promise<unknown> => 'Chrome-UA'),
   }
 }
 
@@ -45,6 +46,7 @@ const context = {
   pages: vi.fn(() => [page]),
   newPage: vi.fn(async () => page),
   request,
+  cookies: vi.fn(async (_url?: string) => [{ name: 'session-id', value: 'S' }, { name: 'at-acbca', value: 'T' }]),
   close: vi.fn(async () => {}),
   on: vi.fn((_e: string, _cb: () => void) => context),
 }
@@ -55,7 +57,24 @@ vi.mock('playwright', () => ({ chromium: { launchPersistentContext: (...a: unkno
 import { mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openSession, productUrl, PROFILE_DIR, PLACE_ORDER, PROCEED_TO_CHECKOUT } from '../../src/amazon/session.ts'
+import { openSession, productUrl, cookieHeader, PROFILE_DIR, PLACE_ORDER, PROCEED_TO_CHECKOUT } from '../../src/amazon/session.ts'
+
+const BUYBOX = readFileSync(new URL('./fixtures/product-buybox-signedin.html', import.meta.url), 'utf8')
+
+// A response body whose cancel() is observable.
+function body(chunks: string[]) {
+  let cancelled = false
+  let i = 0
+  const enc = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) { if (i < chunks.length) c.enqueue(enc.encode(chunks[i++])); else c.close() },
+    cancel() { cancelled = true },
+  }, { highWaterMark: 0 })
+  return { stream, cancelled: () => cancelled }
+}
+
+const fetchMock = vi.fn(async (_url: string, _init: { headers: Record<string, string>; signal: AbortSignal }) =>
+  new Response('<body>ok</body>', { status: 200 }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -63,7 +82,10 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   page = makePage()
   request.get.mockResolvedValue({ text: async () => '<body>ok</body>', dispose: vi.fn() })
+  vi.stubGlobal('fetch', fetchMock)
 })
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 describe('openSession', () => {
   it('launches persistent real Chrome with signal handling disabled', async () => {
@@ -83,41 +105,60 @@ describe('openSession', () => {
     expect(productUrl('B0DGYL8TDZ')).toBe('https://www.amazon.ca/dp/B0DGYL8TDZ?th=1&psc=1&language=en_CA')
   })
 
-  it('fetchProduct uses request.get with timeout 8000 and returns body', async () => {
+  it('fetchProduct sends the context cookies and Chrome user agent', async () => {
     const s = await openSession('/tmp/p')
-    const body = await s.fetchProduct('B0DGYL8TDZ')
-    expect(request.get).toHaveBeenCalledWith(
-      productUrl('B0DGYL8TDZ'),
-      expect.objectContaining({
-        timeout: 8000,
-        headers: expect.objectContaining({ 'Accept-Language': 'en-CA,en;q=0.9' }),
-      }),
-    )
-    expect(body).toBe('<body>ok</body>')
+    await s.fetchProduct('B0DGYL8TDZ')
+    expect(context.cookies).toHaveBeenCalledWith('https://www.amazon.ca')
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(productUrl('B0DGYL8TDZ'))
+    expect(init.headers).toEqual(expect.objectContaining({
+      Cookie: 'session-id=S; at-acbca=T',
+      'User-Agent': 'Chrome-UA',
+      'Accept-Language': 'en-CA,en;q=0.9',
+    }))
   })
 
-  it('fetchProduct returns body even on non-2xx', async () => {
-    request.get.mockResolvedValue({ text: async () => 'captcha', dispose: vi.fn() })
-    const s = await openSession('/tmp/p')
-    expect(await s.fetchProduct('A')).toBe('captcha')
-  })
-
-  // Playwright keeps every APIResponse body (off the V8 heap) until dispose():
-  // ~35 GB/day at a 5s poll, and macOS SIGKILLed the process after ~24h.
-  it('fetchProduct disposes the response after reading it', async () => {
-    const dispose = vi.fn()
-    request.get.mockResolvedValue({ text: async () => 'x', dispose })
+  it('fetchProduct reads the user agent once, at open', async () => {
     const s = await openSession('/tmp/p')
     await s.fetchProduct('A')
-    expect(dispose).toHaveBeenCalledOnce()
+    await s.fetchProduct('A')
+    expect(page.evaluate).toHaveBeenCalledOnce()
   })
 
-  it('fetchProduct disposes the response even when reading the body fails', async () => {
-    const dispose = vi.fn()
-    request.get.mockResolvedValue({ text: async () => { throw new Error('read failed') }, dispose })
+  it('fetchProduct returns only the buy box and cancels the body', async () => {
+    const page1 = BUYBOX + '<div>REVIEWS</div>'
+    const b = body([page1.slice(0, 500), page1.slice(500)])
+    fetchMock.mockResolvedValueOnce(new Response(b.stream, { status: 200 }))
     const s = await openSession('/tmp/p')
-    await expect(s.fetchProduct('A')).rejects.toThrow('read failed')
-    expect(dispose).toHaveBeenCalledOnce()
+    const html = await s.fetchProduct('B0GJGZ278G')
+    expect(html.endsWith('</form>')).toBe(true)
+    expect(html).not.toContain('REVIEWS')
+    expect(b.cancelled()).toBe(true)
+  })
+
+  it('fetchProduct returns the body for non-2xx', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>x</html>', { status: 503 }))
+    const s = await openSession('/tmp/p')
+    expect(await s.fetchProduct('A')).toBe('<html>x</html>')
+  })
+
+  it('fetchProduct passes an 8000 ms timeout signal', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const s = await openSession('/tmp/p')
+    await s.fetchProduct('A')
+    expect(timeout).toHaveBeenCalledWith(8000)
+    expect(fetchMock.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('fetchProduct rejects when fetch fails', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('timed out'))
+    const s = await openSession('/tmp/p')
+    await expect(s.fetchProduct('A')).rejects.toThrow('timed out')
+  })
+
+  it('cookieHeader joins name=value pairs with "; "', () => {
+    expect(cookieHeader([{ name: 'a', value: '1' }, { name: 'b', value: '2' }])).toBe('a=1; b=2')
+    expect(cookieHeader([])).toBe('')
   })
 
   it('close closes the context', async () => {
