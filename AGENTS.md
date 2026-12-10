@@ -24,7 +24,7 @@ src/
   errors.ts         — errorSummary: first line of an error only, ANSI stripped (Playwright call logs carry headers/cookies); use for every notify/log/stat
   jsonld.ts         — shared parseProductJsonLd(html, nameIncludes) → { found, inStock, price }
   config.ts         — parsePollInterval, parseMemoryLimits (validate POLL_INTERVAL_MS, MEMORY_WARN_MB/MEMORY_RESTART_MB)
-  memory.ts         — formatMemory (heartbeat/stop messages); startMemoryGuard: warn at MEMORY_WARN_MB, planned restart at MEMORY_RESTART_MB (Amazon defers while watcher.busy())
+  memory.ts         — formatMemory (heartbeat/stop messages); startMemoryGuard: warn at MEMORY_WARN_MB, planned restart at MEMORY_RESTART_MB (Amazon defers only while watcher.purchasing(); every shutdown calls watcher.stop() first)
   watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
   shutdown.ts       — idempotent notify → cleanup → exit for signals and crashes
   healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)

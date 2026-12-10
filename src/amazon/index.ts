@@ -91,7 +91,7 @@ sendNotification({
 // Up to AMAZON_PARALLEL_CHECKS checks in flight, started nextDelayMs() apart.
 const ticker = startTicker({ tick, maxInFlight: config.parallelChecks, delayMs: () => watcher.nextDelayMs() })
 
-const shutdown = createShutdown({
+const shutdownProcess = createShutdown({
   notify: async reason => {
     await sendNotification({
       title: '🛒 Amazon Auto-Buy Stopped',
@@ -109,14 +109,22 @@ const shutdown = createShutdown({
   timeoutMs: 5000,
 })
 
+// Every shutdown stops the watcher first: a check in flight must not start a
+// purchase while the notification goes out and Chrome closes.
+function shutdown(reason: string, code: number): Promise<void> {
+  watcher.stop()
+  return shutdownProcess(reason, code)
+}
+
 // Planned restart before macOS kills us; launchd KeepAlive starts it again.
-// Never mid-tick: a tick may be placing an order.
+// Never mid-purchase. A check in flight is cut short: with parallel checks one
+// almost always is, so waiting for none would never restart.
 const stopMemoryGuard = startMemoryGuard({
   ...memoryLimits,
   checkEveryMs: 60_000,
   label: 'Amazon Auto-Buy',
   notify: sendNotification,
-  canRestart: () => !watcher.busy(),
+  canRestart: () => !watcher.purchasing(),
   restart: reason => { void shutdown(`${reason} — restarting`, 1) },
 })
 

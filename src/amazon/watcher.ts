@@ -53,6 +53,8 @@ export class AmazonWatcher {
   // Ticks running now (up to config.parallelChecks), and whether a purchase is.
   private inFlight = 0
   private buying = false
+  // Shutting down: no new checks, no new purchases.
+  private stopped = false
   // Ticks are numbered as they start. A clean result ends backoff only if its tick
   // started after the block was seen: an older, slower check proves nothing.
   private tickSeq = 0
@@ -85,6 +87,16 @@ export class AmazonWatcher {
     return this.inFlight > 0 || this.buying
   }
 
+  /** True only while a purchase runs. Checks alone may be cut short; a purchase may not. */
+  purchasing(): boolean {
+    return this.buying
+  }
+
+  /** For shutdown: later ticks do nothing and checks in flight start no purchase. A running purchase finishes. */
+  stop(): void {
+    this.stopped = true
+  }
+
   /**
    * Time from one tick start to the next. In backoff, the backoff delay. Otherwise
    * AMAZON_POLL_MS, or the average check time spread over the parallel checks if
@@ -105,7 +117,7 @@ export class AmazonWatcher {
   // Up to config.parallelChecks ticks may run at once; extra ticks, and ticks while a
   // purchase runs, return at once without fetching.
   async tick(): Promise<{ ok: boolean }> {
-    if (this.inFlight >= this.deps.config.parallelChecks || this.buying) return { ok: true }
+    if (this.stopped || this.inFlight >= this.deps.config.parallelChecks || this.buying) return { ok: true }
     this.inFlight++
     const seq = ++this.tickSeq
     try {
@@ -156,8 +168,8 @@ export class AmazonWatcher {
     )
     const slowest = Math.max(...ms)
     this.avgCheckMs = this.avgCheckMs === null ? slowest : (1 - AVG_WEIGHT) * this.avgCheckMs + AVG_WEIGHT * slowest
-    // Another tick started a purchase while this one fetched: its results are stale.
-    if (this.buying) return true
+    // Another tick started a purchase while this one fetched (its results are stale), or shutting down.
+    if (this.buying || this.stopped) return true
     const fetched: Fetched[] = settled.map((r, i) =>
       r.status === 'fulfilled'
         ? { asin: config.asins[i], state: parseProductPage(r.value), html: r.value }
@@ -201,7 +213,7 @@ export class AmazonWatcher {
 
     for (const f of fetched) {
       if ('error' in f || !isBuyable(f.state, f.asin, config.maxItemPrice)) continue
-      if (this.buying) return true
+      if (this.buying || this.stopped) return true
       await this.attempt(f.asin, f.state, f.html)
       return true
     }

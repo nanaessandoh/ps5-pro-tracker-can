@@ -526,6 +526,44 @@ describe('AmazonWatcher', () => {
     expect(text).toContain('status: locked')
   })
 
+  it('purchasing() is true only while a purchase runs, not during checks', async () => {
+    const s = setup({ config: { asins: [A1] }, pages: { [A1]: BUYABLE_A1 } })
+    let release!: (html: string) => void
+    s.fetchProduct.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+    let during: boolean | null = null
+    s.purchase.mockImplementation(async (asin: string) => {
+      during = s.w.purchasing()
+      return { kind: 'aborted', asin, reason: 'test' }
+    })
+    const tick = s.w.tick()
+    expect(s.w.busy()).toBe(true)
+    expect(s.w.purchasing()).toBe(false)
+    release(BUYABLE_A1)
+    await tick
+    expect(during).toBe(true)
+    expect(s.w.purchasing()).toBe(false)
+  })
+
+  describe('stop()', () => {
+    it('later ticks do not fetch', async () => {
+      const s = setup()
+      s.w.stop()
+      await expect(s.w.tick()).resolves.toEqual({ ok: true })
+      expect(s.fetchProduct).not.toHaveBeenCalled()
+    })
+
+    it('a check in flight when stopped never starts a purchase', async () => {
+      const s = setup({ config: { asins: [A1] } })
+      let release!: (html: string) => void
+      s.fetchProduct.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+      const tick = s.w.tick()
+      s.w.stop()
+      release(BUYABLE_A1)
+      await tick
+      expect(s.purchase).not.toHaveBeenCalled()
+    })
+  })
+
   describe('parallel checks', () => {
     // Fetches that resolve only when the test says so.
     function manual(s: ReturnType<typeof setup>) {
