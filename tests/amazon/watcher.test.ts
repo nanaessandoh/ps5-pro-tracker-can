@@ -609,6 +609,22 @@ describe('AmazonWatcher', () => {
       expect(s.w.busy()).toBe(false)
     })
 
+    it('a check that finishes after an order starts no purchase and sends no Attempt Failed', async () => {
+      const s = setup({
+        config: { asins: [A1], parallelChecks: 2 },
+        outcome: { kind: 'ordered', asin: A1, orderId: '1', summary: SUMMARY },
+      })
+      const pending = manual(s)
+      const first = s.w.tick()
+      const late = s.w.tick()
+      pending[0](BUYABLE_A1)
+      await first
+      pending[1](BUYABLE_A1)
+      await late
+      expect(s.purchase).toHaveBeenCalledTimes(1)
+      expect(s.titles()).not.toContain('🛒 Amazon Auto-Buy Attempt Failed')
+    })
+
     it('a clean result from a check started before the block does not end backoff', async () => {
       const s = setup({ config: { asins: [A1], parallelChecks: 2 } })
       const pending = manual(s)

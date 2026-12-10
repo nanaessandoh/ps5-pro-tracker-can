@@ -213,7 +213,8 @@ export class AmazonWatcher {
 
     for (const f of fetched) {
       if ('error' in f || !isBuyable(f.state, f.asin, config.maxItemPrice)) continue
-      if (this.buying || this.stopped) return true
+      // lockHeld: an order (or uncertain order) happened while this check was in flight.
+      if (this.buying || this.stopped || this.lockHeld) return true
       await this.attempt(f.asin, f.state, f.html)
       return true
     }
