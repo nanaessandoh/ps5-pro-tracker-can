@@ -27,7 +27,7 @@ src/
   memory.ts         — formatMemory (heartbeat/stop messages); startMemoryGuard: warn at MEMORY_WARN_MB, planned restart at MEMORY_RESTART_MB (Amazon defers only while watcher.purchasing(); every shutdown calls watcher.stop() first)
   watchdog.ts       — in-process stall alert (no completed cycle in 1h) + recovery notice
   shutdown.ts       — idempotent notify → cleanup → exit for signals and crashes
-  healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL)
+  healthcheck.ts    — optional dead-man's-switch ping (HEALTHCHECK_PING_URL); pingEvery throttles it (Amazon: at most every 30 s)
   stats.ts          — rolling 24h CycleStats; summary() feeds the daily heartbeat and stop message
   checker.ts        — StockOrchestrator class
   heartbeat.ts      — daily 7AM America/Toronto cron; sends last cycle time + 24h summary

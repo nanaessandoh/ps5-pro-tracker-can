@@ -9,7 +9,7 @@ import { startTicker } from './ticker.ts'
 import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
 import { createShutdown } from '../shutdown.ts'
-import { pingHealthcheck } from '../healthcheck.ts'
+import { pingEvery, pingHealthcheck } from '../healthcheck.ts'
 import { parseMemoryLimits } from '../config.ts'
 import { formatMemory, startMemoryGuard } from '../memory.ts'
 
@@ -60,12 +60,16 @@ const watcher = new AmazonWatcher({
 const lastTickRef: { timestamp: Date | null } = { timestamp: null }
 scheduleHeartbeat(lastTickRef, { summary: now => watcher.summary(now) }, '🛒 Amazon Auto-Buy Alive')
 
+// Checks run up to several times a second; the dead-man's switch needs far fewer pings.
+const HEALTHCHECK_EVERY_MS = 30_000
+const pingAlive = pingEvery(config.healthcheckUrl, HEALTHCHECK_EVERY_MS)
+
 // A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
 async function tick(): Promise<void> {
   const { ok } = await watcher.tick()
   if (ok) {
     lastTickRef.timestamp = new Date()
-    void pingHealthcheck(config.healthcheckUrl)
+    pingAlive()
   }
 }
 
