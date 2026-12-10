@@ -115,6 +115,19 @@ async function buyNowResult(page: Page): Promise<BuyNowResult> {
   }
 }
 
+// Runs in the page. True once Buy Now exists and the HTML parser has passed the end
+// of #addToCart: some element follows the form or one of its ancestors. While the
+// parser is still inside the form, nothing can follow it yet.
+function buyBoxParsed(): boolean {
+  if (document.getElementById('buy-now-button') === null) return false
+  const form = document.getElementById('addToCart')
+  if (form === null) return true
+  for (let n: Element | null = form; n !== null; n = n.parentElement) {
+    if (n.nextElementSibling !== null) return true
+  }
+  return false
+}
+
 const onAmazonCa = (url: string): boolean => {
   try {
     return new URL(url).origin === AMAZON_ORIGIN
@@ -160,13 +173,14 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 
 function makeDriver(pages: PageSource, evidenceDir: string, context: BrowserContext): AmazonSession['driver'] {
   return {
-    // Progressive: returns as soon as the Buy Now button is in the page, not at
-    // DOMContentLoaded (the buy box arrives at ~0.7 s of a ~1.5 s page).
+    // Progressive: returns once the whole buy box is parsed, not at DOMContentLoaded
+    // (the buy box arrives at ~0.7 s of a ~1.5 s page). Waiting only for the Buy Now
+    // button could miss a 1-Click button later in the same form.
     async openProduct(asin) {
       const page = await pages.live()
       await boxed(page.goto(productUrl(asin), { waitUntil: 'commit', timeout: 15000 }), 20000, 'goto')
-      await boxed(page.locator(BUY_NOW).first().waitFor({ state: 'attached', timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'buy now')
-        .catch(() => {}) // no Buy Now: the parser reports the page as not buyable
+      await boxed(page.waitForFunction(buyBoxParsed, undefined, { timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'buy box')
+        .catch(() => {}) // not there in time: the parser reports what the page has
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
     },
 

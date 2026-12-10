@@ -35,6 +35,7 @@ function makePage(o: LocatorOpts = {}) {
     locator: vi.fn(locator),
     waitForURL: vi.fn((_re: RegExp, _o?: unknown): Promise<void> => never()),
     waitForSelector: vi.fn((_s: string, _o?: unknown): Promise<unknown> => never()),
+    waitForFunction: vi.fn(async (_fn: unknown, _arg?: unknown, _o?: unknown): Promise<unknown> => true),
     screenshot: vi.fn(async (_o?: unknown) => Buffer.from('')),
     evaluate: vi.fn(async (..._a: unknown[]): Promise<unknown> => 'Chrome-UA'),
   }
@@ -197,27 +198,53 @@ describe('closed browser', () => {
 })
 
 describe('driver.openProduct', () => {
-  it('goto with waitUntil commit, waits for Buy Now attached, then returns content', async () => {
+  it('goto with waitUntil commit, waits until the buy box is fully parsed, then returns content', async () => {
     const s = await openSession('/tmp/p')
     const html = await s.driver.openProduct('B0DGYL8TDZ')
     expect(page.goto).toHaveBeenCalledWith(
       productUrl('B0DGYL8TDZ'),
       expect.objectContaining({ waitUntil: 'commit', timeout: 15000 }),
     )
-    const buyNow = page.locator.mock.results.find((_r, i) => page.locator.mock.calls[i][0] === '#buy-now-button')
-    expect((buyNow?.value as { waitFor: ReturnType<typeof vi.fn> }).waitFor).toHaveBeenCalledWith({ state: 'attached', timeout: 10000 })
+    expect(page.waitForFunction).toHaveBeenCalledWith(expect.any(Function), undefined, { timeout: 10000 })
+    expect(page.goto.mock.invocationCallOrder[0]).toBeLessThan(page.waitForFunction.mock.invocationCallOrder[0])
+    expect(page.waitForFunction.mock.invocationCallOrder[0]).toBeLessThan(page.content.mock.invocationCallOrder[0])
     expect(html).toBe('<html>page</html>')
   })
 
-  it('a missing Buy Now button is not an error: returns the content', async () => {
-    const base = page.locator.getMockImplementation()!
-    page.locator.mockImplementation((sel: string) => {
-      const l = base(sel) as Record<string, unknown>
-      l.waitFor = vi.fn(async () => { throw new Error('timeout') })
-      return l
-    })
+  it('a page that never gets there is not an error: returns the content', async () => {
+    page.waitForFunction.mockRejectedValue(new Error('timeout'))
     const s = await openSession('/tmp/p')
     expect(await s.driver.openProduct('B0DGYL8TDZ')).toBe('<html>page</html>')
+  })
+
+  describe('buy box ready check (runs in the page)', () => {
+    type El = { nextElementSibling: El | null; parentElement: El | null }
+    const el = (next: El | null = null, parent: El | null = null): El => ({ nextElementSibling: next, parentElement: parent })
+    async function ready(ids: Record<string, El | undefined>): Promise<unknown> {
+      const s = await openSession('/tmp/p')
+      await s.driver.openProduct('B0DGYL8TDZ')
+      const fn = page.waitForFunction.mock.calls[0][0] as () => unknown
+      vi.stubGlobal('document', { getElementById: (id: string) => ids[id] ?? null })
+      return fn()
+    }
+
+    it('false without a Buy Now button', async () => expect(await ready({ addToCart: el(el()) })).toBe(false))
+
+    it('false while the parser is still inside #addToCart (nothing after it yet)', async () => {
+      const body = el()
+      const box = el(null, body)
+      expect(await ready({ 'buy-now-button': el(), addToCart: el(null, box) })).toBe(false)
+    })
+
+    it('true once an element follows the form', async () =>
+      expect(await ready({ 'buy-now-button': el(), addToCart: el(el()) })).toBe(true))
+
+    it('true once an element follows an ancestor of the form', async () => {
+      const box = el(el())
+      expect(await ready({ 'buy-now-button': el(), addToCart: el(null, box) })).toBe(true)
+    })
+
+    it('true when the page has no #addToCart form', async () => expect(await ready({ 'buy-now-button': el() })).toBe(true))
   })
 })
 
