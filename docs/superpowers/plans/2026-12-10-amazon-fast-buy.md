@@ -60,7 +60,7 @@
 ```bash
 launchctl bootout gui/$(id -u)/com.ps5tracker.amazon
 npx tsx scripts/amazon-capture.ts <ASIN>
-"/Users/nanaessandoh/Repos/PS5 Pro Tracker/scripts/launchd/install.sh" amazon
+scripts/launchd/install.sh amazon   # from the main checkout, never a worktree
 ```
 Expected: capture dir with all files; agent running again (`tail ~/Library/Logs/ps5-tracker/amazon.log` shows fetch lines).
 
