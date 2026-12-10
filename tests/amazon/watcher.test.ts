@@ -16,7 +16,7 @@ const BLOCKED = fx('product-blocked.html')
 const LOGGEDOUT = fx('product-loggedout.html')
 const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, soldOut: false, sellerIds: ['A3DWYIK6Y9EEQB'] }
 
-const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1', buyMode: 'browser', parallelChecks: 1, verifyWaitMs: 600000 }
 
 function setup(over: {
   config?: Partial<AmazonConfig>

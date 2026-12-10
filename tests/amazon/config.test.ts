@@ -10,6 +10,9 @@ describe('parseAmazonConfig', () => {
       dryRun: true,
       expectPostal: null,
       healthcheckUrl: undefined,
+      buyMode: 'hybrid',
+      parallelChecks: 1,
+      verifyWaitMs: 600000,
     }))
 
   it.each(['true', 'False', '0', 'no', ''])('dry run unless exactly "false" (%s)', (v) =>
@@ -56,4 +59,23 @@ describe('parseAmazonConfig', () => {
       'https://hc-ping.com/x',
     )
   })
+
+  it('buy mode browser', () => expect(parseAmazonConfig({ AMAZON_BUY_MODE: 'browser' }).buyMode).toBe('browser'))
+  it('buy mode hybrid', () => expect(parseAmazonConfig({ AMAZON_BUY_MODE: 'hybrid' }).buyMode).toBe('hybrid'))
+  it.each(['direct', 'fast'])('rejects buy mode %s', (v) =>
+    expect(() => parseAmazonConfig({ AMAZON_BUY_MODE: v })).toThrow(
+      `AMAZON_BUY_MODE must be one of browser, hybrid, got "${v}"`,
+    ))
+
+  it('parallel checks 2', () => expect(parseAmazonConfig({ AMAZON_PARALLEL_CHECKS: '2' }).parallelChecks).toBe(2))
+  it.each(['0', '5', '1.5', 'x'])('rejects parallel checks %s', (v) =>
+    expect(() => parseAmazonConfig({ AMAZON_PARALLEL_CHECKS: v })).toThrow(
+      `AMAZON_PARALLEL_CHECKS must be a whole number from 1 to 4, got "${v}"`,
+    ))
+
+  it('bank-check wait 30000', () => expect(parseAmazonConfig({ AMAZON_VERIFY_WAIT_MS: '30000' }).verifyWaitMs).toBe(30000))
+  it.each(['29999', 'x', '30000.5'])('rejects bank-check wait %s', (v) =>
+    expect(() => parseAmazonConfig({ AMAZON_VERIFY_WAIT_MS: v })).toThrow(
+      `AMAZON_VERIFY_WAIT_MS must be a whole number >= 30000, got "${v}"`,
+    ))
 })

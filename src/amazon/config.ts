@@ -1,5 +1,10 @@
 import { normalisePostal } from './parse.ts'
 
+/** How a purchase reaches checkout and Place order (see AGENTS.md). */
+export type BuyMode = 'browser' | 'hybrid' | 'direct'
+// 'direct' is accepted once its implementation lands.
+const BUY_MODES: readonly BuyMode[] = ['browser', 'hybrid']
+
 export interface AmazonConfig {
   asins: string[]
   pollMs: number
@@ -7,6 +12,11 @@ export interface AmazonConfig {
   dryRun: boolean
   expectPostal: string | null
   healthcheckUrl?: string
+  buyMode: BuyMode
+  /** Checks in flight at once (1–4). */
+  parallelChecks: number
+  /** How long to wait for the owner to enter the bank PIN after Place order. */
+  verifyWaitMs: number
 }
 
 const DEFAULT_ASINS = ['B0DGYL8TDZ', 'B0FTMY4YZ2']
@@ -51,5 +61,32 @@ export function parseAmazonConfig(env: NodeJS.ProcessEnv): AmazonConfig {
 
   const healthcheckUrl = unset(env.AMAZON_HEALTHCHECK_PING_URL) ? undefined : env.AMAZON_HEALTHCHECK_PING_URL
 
-  return { asins, pollMs, maxItemPrice, dryRun, expectPostal, healthcheckUrl }
+  let buyMode: BuyMode = 'hybrid'
+  if (!unset(env.AMAZON_BUY_MODE)) {
+    const v = env.AMAZON_BUY_MODE!.trim()
+    if (!(BUY_MODES as readonly string[]).includes(v)) {
+      throw new Error(`AMAZON_BUY_MODE must be one of ${BUY_MODES.join(', ')}, got "${env.AMAZON_BUY_MODE}"`)
+    }
+    buyMode = v as BuyMode
+  }
+
+  let parallelChecks = 1
+  if (!unset(env.AMAZON_PARALLEL_CHECKS)) {
+    const n = Number(env.AMAZON_PARALLEL_CHECKS)
+    if (!Number.isInteger(n) || n < 1 || n > 4) {
+      throw new Error(`AMAZON_PARALLEL_CHECKS must be a whole number from 1 to 4, got "${env.AMAZON_PARALLEL_CHECKS}"`)
+    }
+    parallelChecks = n
+  }
+
+  let verifyWaitMs = 600000
+  if (!unset(env.AMAZON_VERIFY_WAIT_MS)) {
+    const n = Number(env.AMAZON_VERIFY_WAIT_MS)
+    if (!Number.isInteger(n) || n < 30000) {
+      throw new Error(`AMAZON_VERIFY_WAIT_MS must be a whole number >= 30000, got "${env.AMAZON_VERIFY_WAIT_MS}"`)
+    }
+    verifyWaitMs = n
+  }
+
+  return { asins, pollMs, maxItemPrice, dryRun, expectPostal, healthcheckUrl, buyMode, parallelChecks, verifyWaitMs }
 }

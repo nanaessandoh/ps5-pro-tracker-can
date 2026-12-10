@@ -16,7 +16,7 @@ const checkout = (subtotal = '$1,099.99', postal = 'K1A 0B1') =>
   fx('checkout.html').replace('$91.28', subtotal).replace('K1A 0B1', postal)
 const CHECKOUT = checkout()
 
-const baseConfig: AmazonConfig = { asins: [ASIN], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+const baseConfig: AmazonConfig = { asins: [ASIN], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1', buyMode: 'browser', parallelChecks: 1, verifyWaitMs: 600000 }
 
 function setup(over: {
   config?: Partial<AmazonConfig>
