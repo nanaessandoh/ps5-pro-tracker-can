@@ -15,6 +15,16 @@ it('logged out', () => expect(parseProductPage(fx('product-loggedout.html'))).to
 it('detects one-click', () => expect(parseProductPage(fx('product-oneclick.html'))).toMatchObject({ oneClick: true }))
 it('no productTitle is blocked', () => expect(parseProductPage('<html></html>')).toEqual({ kind: 'blocked', reason: 'no productTitle' }))
 
+// Streamed checks stop at the end of #addToCart; on signed-in pages the title comes later.
+it('a page cut at the end of #addToCart (no productTitle) parses as ok and buyable', () => {
+  const html = fx('product-buybox-signedin.html')
+  const cut = html.slice(0, html.indexOf('</form>', html.indexOf('id="addToCart"')) + '</form>'.length)
+  expect(cut).not.toContain('productTitle')
+  const state = parseProductPage(cut)
+  expect(state).toEqual({ kind: 'ok', asin: 'B0GJGZ278G', buyNow: true, oneClick: false, merchantId: 'A3DWYIK6Y9EEQB', price: 29.27 })
+  expect(isBuyable(state, 'B0GJGZ278G', 1200)).toBe(true)
+})
+
 it('data-id buy-now-button alone does not set buyNow', () => {
   const html = '<span id="productTitle">x</span><input data-id="buy-now-button">'
   expect(parseProductPage(html)).toMatchObject({ kind: 'ok', buyNow: false })
