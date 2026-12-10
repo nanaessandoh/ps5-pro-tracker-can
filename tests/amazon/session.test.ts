@@ -197,14 +197,114 @@ describe('closed browser', () => {
 })
 
 describe('driver.openProduct', () => {
-  it('goto with domcontentloaded + timeout then returns content', async () => {
+  it('goto with waitUntil commit, waits for Buy Now attached, then returns content', async () => {
     const s = await openSession('/tmp/p')
     const html = await s.driver.openProduct('B0DGYL8TDZ')
     expect(page.goto).toHaveBeenCalledWith(
       productUrl('B0DGYL8TDZ'),
-      expect.objectContaining({ waitUntil: 'domcontentloaded', timeout: 15000 }),
+      expect.objectContaining({ waitUntil: 'commit', timeout: 15000 }),
     )
+    const buyNow = page.locator.mock.results.find((_r, i) => page.locator.mock.calls[i][0] === '#buy-now-button')
+    expect((buyNow?.value as { waitFor: ReturnType<typeof vi.fn> }).waitFor).toHaveBeenCalledWith({ state: 'attached', timeout: 10000 })
     expect(html).toBe('<html>page</html>')
+  })
+
+  it('a missing Buy Now button is not an error: returns the content', async () => {
+    const base = page.locator.getMockImplementation()!
+    page.locator.mockImplementation((sel: string) => {
+      const l = base(sel) as Record<string, unknown>
+      l.waitFor = vi.fn(async () => { throw new Error('timeout') })
+      return l
+    })
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.openProduct('B0DGYL8TDZ')).toBe('<html>page</html>')
+  })
+})
+
+describe('session.park', () => {
+  it('loads the product page with waitUntil commit so hybrid posts from amazon.ca', async () => {
+    const s = await openSession('/tmp/p')
+    await s.park('B0GJGZ278G')
+    expect(page.goto).toHaveBeenCalledWith(productUrl('B0GJGZ278G'), expect.objectContaining({ waitUntil: 'commit', timeout: 15000 }))
+  })
+
+  it('never throws', async () => {
+    page.goto.mockRejectedValue(new Error('net'))
+    const s = await openSession('/tmp/p')
+    await expect(s.park('B0GJGZ278G')).resolves.toBeUndefined()
+  })
+})
+
+describe('driver.submitBuyNow', () => {
+  const FORM = {
+    action: 'https://www.amazon.ca/checkout/entry/buynow?asin=B0GJGZ278G',
+    fields: [['ASIN', 'B0GJGZ278G'], ['quantity', '1'], ['submit.buy-now', 'Submit']] as [string, string][],
+  }
+  const checkoutUrl = () =>
+    page.waitForURL.mockImplementation((re: RegExp) => (re.source.includes('checkout') ? Promise.resolve() : never()))
+
+  it('submits the fields from the page with evaluate and returns checkout on the checkout URL', async () => {
+    checkoutUrl()
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.submitBuyNow(FORM, 'B0GJGZ278G')).toBe('checkout')
+    expect(page.goto).not.toHaveBeenCalled()
+    const [fn, arg] = page.evaluate.mock.calls.at(-1) as [(f: typeof FORM) => void, typeof FORM]
+    expect(arg).toEqual(FORM)
+    expect(page.clicks).toEqual([])
+
+    // Run the in-page function against a minimal document.
+    type El = { tag: string; style: Record<string, string>; children: El[]; [k: string]: unknown }
+    const submit = vi.fn()
+    const appended: El[] = []
+    vi.stubGlobal('document', {
+      createElement: (tag: string): El => ({ tag, style: {}, children: [], appendChild(c: El) { this.children.push(c) }, submit }),
+      body: { appendChild: (el: El) => { appended.push(el) } },
+      documentElement: null,
+    })
+    fn(arg)
+    await new Promise(r => setTimeout(r, 5))
+    expect(appended).toHaveLength(1)
+    const form = appended[0]
+    expect(form).toMatchObject({ tag: 'form', method: 'post', action: FORM.action })
+    expect(form.children.map(c => [c.type, c.name, c.value])).toEqual(FORM.fields.map(([n, v]) => ['hidden', n, v]))
+    expect(submit).toHaveBeenCalledOnce()
+  })
+
+  it('loads the product page first when the page is not on amazon.ca', async () => {
+    page.url.mockReturnValue('about:blank')
+    checkoutUrl()
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.submitBuyNow(FORM, 'B0GJGZ278G')).toBe('checkout')
+    expect(page.goto).toHaveBeenCalledWith(productUrl('B0GJGZ278G'), expect.objectContaining({ waitUntil: 'commit', timeout: 15000 }))
+    expect(page.goto.mock.invocationCallOrder[0]).toBeLessThan(page.evaluate.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('a look-alike host is not amazon.ca', async () => {
+    page.url.mockReturnValue('https://www.amazon.ca.example.com/dp/X')
+    checkoutUrl()
+    const s = await openSession('/tmp/p')
+    await s.driver.submitBuyNow(FORM, 'B0GJGZ278G')
+    expect(page.goto).toHaveBeenCalledOnce()
+  })
+
+  it('returns signin on a sign-in URL', async () => {
+    page.waitForURL.mockImplementation((re: RegExp) => (re.source.includes('signin') ? Promise.resolve() : never()))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.submitBuyNow(FORM, 'B0GJGZ278G')).toBe('signin')
+  })
+
+  it('returns unknown when evaluate fails', async () => {
+    const s = await openSession('/tmp/p')
+    page.evaluate.mockRejectedValue(new Error('context destroyed'))
+    expect(await s.driver.submitBuyNow(FORM, 'B0GJGZ278G')).toBe('unknown')
+  })
+
+  it('returns unknown when nothing happens before the deadline', async () => {
+    vi.useFakeTimers()
+    const s = await openSession('/tmp/p')
+    const p = s.driver.submitBuyNow(FORM, 'B0GJGZ278G')
+    await vi.advanceTimersByTimeAsync(20001)
+    expect(await p).toBe('unknown')
   })
 })
 

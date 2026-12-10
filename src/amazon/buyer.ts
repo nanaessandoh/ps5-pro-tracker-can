@@ -1,6 +1,7 @@
 import { errorSummary } from '../errors.ts'
 import type { AmazonConfig } from './config.ts'
 import type { Lock } from './lock.ts'
+import { buyNowForm, type FormRequest } from './forms.ts'
 import {
   AMAZON_CA_SELLER_ID,
   parseProductPage,
@@ -9,6 +10,7 @@ import {
   parseOrderConfirmation,
   orderIdsIn,
   type CheckoutSummary,
+  type ProductState,
 } from './parse.ts'
 
 export type BuyNowResult = 'checkout' | 'popup' | 'signin' | 'unknown'
@@ -22,6 +24,8 @@ export type AfterPlaceOrder =
 export interface CheckoutDriver {
   openProduct(asin: string): Promise<string>
   clickBuyNow(): Promise<BuyNowResult>
+  /** Hybrid mode: Chrome posts the Buy Now form read from the checked page; no product page load. */
+  submitBuyNow(form: FormRequest, asin: string): Promise<BuyNowResult>
   checkoutHtml(): Promise<string>
   currentUrl(): string
   clickPlaceOrder(): Promise<void>
@@ -92,28 +96,61 @@ async function timed<T>(steps: Steps, name: keyof Steps, p: () => Promise<T>): P
   }
 }
 
+// The price to buy at, or why the page is not buyable.
+function buyablePrice(product: ProductState, asin: string, maxPrice: number): { price: number } | { reason: string } {
+  if (product.kind !== 'ok') return { reason: `not buyable: page ${product.kind}` }
+  if (!isBuyable(product, asin, maxPrice) || product.price === null) {
+    return {
+      reason:
+        `not buyable: asin ${product.asin} buyNow ${product.buyNow} oneClick ${product.oneClick} ` +
+        `merchant ${product.merchantId} price ${product.price} (cap ${maxPrice})`,
+    }
+  }
+  return { price: product.price }
+}
+
+type GateDeps = { driver: CheckoutDriver; config: AmazonConfig; lock: Lock }
+
 // Everything up to (not including) the Place order click. Any throw here is
 // caught by the caller and becomes 'aborted': nothing has been ordered yet.
-async function reachCheckout(
+async function reachCheckout(asin: string, productHtml: string, deps: GateDeps, steps: Steps): Promise<Gate> {
+  const { driver, config, lock } = deps
+  const abort = (reason: string): Gate => ({ ok: false, outcome: { kind: 'aborted', asin, reason } })
+
+  if (lock.read() !== null) return abort('locked')
+  // The check that found stock must itself be buyable, in every mode.
+  const checked = buyablePrice(parseProductPage(productHtml), asin, config.maxItemPrice)
+  if ('reason' in checked) return abort(checked.reason)
+
+  if (config.buyMode === 'browser') {
+    // Load the product page in Chrome and click Buy Now on it.
+    const live = buyablePrice(
+      parseProductPage(await timed(steps, 'product', () => driver.openProduct(asin))),
+      asin,
+      config.maxItemPrice,
+    )
+    if ('reason' in live) return abort(live.reason)
+    const bn = await timed(steps, 'buyNow', () => driver.clickBuyNow())
+    return checkoutGate(asin, bn, live.price, deps, steps)
+  }
+
+  // Hybrid: Chrome posts the Buy Now form from the checked page; no product page load.
+  const form = buyNowForm(productHtml)
+  if (form === null) return abort('no buy now form')
+  const bn = await timed(steps, 'buyNow', () => driver.submitBuyNow(form, asin))
+  return checkoutGate(asin, bn, checked.price, deps, steps)
+}
+
+// From the Buy Now result to a checkout page that passed every gate. Shared by all modes.
+async function checkoutGate(
   asin: string,
-  { driver, config, lock }: { driver: CheckoutDriver; config: AmazonConfig; lock: Lock },
+  bn: BuyNowResult,
+  livePrice: number,
+  { driver, config, lock }: GateDeps,
   steps: Steps,
 ): Promise<Gate> {
   const abort = (reason: string): Gate => ({ ok: false, outcome: { kind: 'aborted', asin, reason } })
 
-  if (lock.read() !== null) return abort('locked')
-
-  const product = parseProductPage(await timed(steps, 'product', () => driver.openProduct(asin)))
-  if (product.kind !== 'ok') return abort(`not buyable: page ${product.kind}`)
-  if (!isBuyable(product, asin, config.maxItemPrice) || product.price === null) {
-    return abort(
-      `not buyable: asin ${product.asin} buyNow ${product.buyNow} oneClick ${product.oneClick} ` +
-        `merchant ${product.merchantId} price ${product.price} (cap ${config.maxItemPrice})`,
-    )
-  }
-  const livePrice = product.price
-
-  const bn = await timed(steps, 'buyNow', () => driver.clickBuyNow())
   if (bn === 'popup') return { ok: false, outcome: { kind: 'popup', asin } }
   if (bn === 'signin') return abort('signin after Buy Now')
 
@@ -174,10 +211,10 @@ const outcomeReason = (o: PurchaseOutcome): string | null =>
  * the page (HTML + screenshot) for every attempt that did not order, so a failed
  * checkout can be diagnosed afterwards.
  */
-export async function attemptPurchase(asin: string, deps: Deps): Promise<PurchaseOutcome> {
+export async function attemptPurchase(asin: string, productHtml: string, deps: Deps): Promise<PurchaseOutcome> {
   const started = Date.now()
   const steps: Steps = {}
-  const outcome = await runAttempt(asin, deps, steps)
+  const outcome = await runAttempt(asin, productHtml, deps, steps)
 
   const reason = outcomeReason(outcome)
   let evidence: string | null = null
@@ -186,18 +223,18 @@ export async function attemptPurchase(asin: string, deps: Deps): Promise<Purchas
   }
   const timings = [...Object.entries(steps).map(([k, ms]) => `${k} ${ms}ms`), `total ${Date.now() - started}ms`].join(', ')
   console.log(
-    `[amazon] ${new Date().toISOString()} attempt ${asin}: ${outcome.kind}${reason && reason !== outcome.kind ? ` — ${reason}` : ''}` +
+    `[amazon] ${new Date().toISOString()} attempt ${asin} (${deps.config.buyMode}): ${outcome.kind}${reason && reason !== outcome.kind ? ` — ${reason}` : ''}` +
       ` | ${timings}${evidence ? ` | evidence ${evidence}` : ''}`,
   )
   return outcome
 }
 
-async function runAttempt(asin: string, deps: Deps, steps: Steps): Promise<PurchaseOutcome> {
+async function runAttempt(asin: string, productHtml: string, deps: Deps, steps: Steps): Promise<PurchaseOutcome> {
   const { driver, config, lock } = deps
 
   let gate: Gate
   try {
-    gate = await reachCheckout(asin, deps, steps)
+    gate = await reachCheckout(asin, productHtml, deps, steps)
   } catch (e) {
     return { kind: 'aborted', asin, reason: `error before order: ${msg(e)}` }
   }

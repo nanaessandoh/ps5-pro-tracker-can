@@ -41,6 +41,8 @@ try {
   )
   process.exit(1)
 }
+// Hybrid posts Buy Now from the Chrome page, which must already be on amazon.ca.
+await session.park(config.asins[0])
 
 // Not awaited: the purchase keeps waiting for the confirmation while ntfy sends.
 function onBankCheck(asin: string): void {
@@ -50,7 +52,7 @@ function onBankCheck(asin: string): void {
 const watcher = new AmazonWatcher({
   config,
   fetchProduct: asin => session.fetchProduct(asin),
-  purchase: (asin, _html) => attemptPurchase(asin, { driver: session.driver, config, lock, onBankCheck }),
+  purchase: (asin, html) => attemptPurchase(asin, html, { driver: session.driver, config, lock, onBankCheck }),
   lock,
   notify: sendNotification,
 })

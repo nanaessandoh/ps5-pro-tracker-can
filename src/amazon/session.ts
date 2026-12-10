@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { AfterPlaceOrder, BuyNowResult, CheckoutDriver } from './buyer.ts'
+import { AMAZON_ORIGIN, type FormRequest } from './forms.ts'
 import { createBuyBoxScanner, readUntil } from './stream.ts'
 
 export const PROFILE_DIR = join(homedir(), '.ps5-amazon-chrome-profile')
@@ -11,7 +12,7 @@ export const PROFILE_DIR = join(homedir(), '.ps5-amazon-chrome-profile')
 // card hint, so it stays local and private (0700).
 export const EVIDENCE_DIR = join(homedir(), '.ps5-amazon-debug')
 
-export const AMAZON_ORIGIN = 'https://www.amazon.ca'
+export { AMAZON_ORIGIN }
 export const productUrl = (asin: string): string =>
   `${AMAZON_ORIGIN}/dp/${asin}?th=1&psc=1&language=en_CA`
 
@@ -23,6 +24,8 @@ export const cookieHeader = (cookies: { name: string; value: string }[]): string
 
 export interface AmazonSession {
   fetchProduct(asin: string): Promise<string>
+  /** Puts the Chrome page on amazon.ca (the product page), so a hybrid Buy Now posts without a page load first. Never throws. */
+  park(asin: string): Promise<void>
   driver: CheckoutDriver & Required<Pick<CheckoutDriver, 'saveEvidence'>>
   // Called once if the browser context closes (window closed, browser crashed).
   onClose(cb: () => void): void
@@ -81,6 +84,41 @@ async function proceedFromSidePanel(page: Page): Promise<void> {
   await boxed(page.locator(PLACE_ORDER).first().waitFor({ timeout: 15000 }), 17000, 'place order after Proceed').catch(() => {})
 }
 
+// After Buy Now (click or form post): checkout page, quick-checkout pop-up, sign-in,
+// or nothing before the deadline ('unknown').
+async function buyNowResult(page: Page): Promise<BuyNowResult> {
+  const branches: Promise<BuyNowResult>[] = [
+    // Thank-you URLs count as 'checkout' on purpose: the buyer checks for an order placed by Buy Now itself.
+    page.waitForURL(/\/(checkout|gp\/buy)\/|thankyou/i, { timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
+    page.waitForSelector(POPUP_IFRAME, { timeout: RACE_TIMEOUT_MS }).then(() => 'popup' as const),
+    page.waitForURL(/\/ap\/(signin|mfa|cvf)/, { timeout: RACE_TIMEOUT_MS }).then(() => 'signin' as const),
+    // Side panel on the product page (no URL change): checkoutHtml() clicks through it.
+    page.locator(PROCEED_TO_CHECKOUT).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: RACE_TIMEOUT_MS }).then(() => {
+      console.log('[amazon] Buy Now opened the Proceed to checkout side panel')
+      return 'checkout' as const
+    }),
+  ]
+  for (const b of branches) b.catch(() => {}) // losers must not leave unhandled rejections
+
+  let timer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<BuyNowResult>(resolve => {
+    timer = setTimeout(() => resolve('unknown'), RACE_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([Promise.any(branches).catch((): BuyNowResult => 'unknown'), deadline])
+  } finally {
+    clearTimeout(timer!)
+  }
+}
+
+const onAmazonCa = (url: string): boolean => {
+  try {
+    return new URL(url).origin === AMAZON_ORIGIN
+  } catch {
+    return false
+  }
+}
+
 // The driver's page; reopened if it was closed (e.g. the user closed the tab).
 interface PageSource {
   live(): Promise<Page>
@@ -91,9 +129,13 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 
 function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driver'] {
   return {
+    // Progressive: returns as soon as the Buy Now button is in the page, not at
+    // DOMContentLoaded (the buy box arrives at ~0.7 s of a ~1.5 s page).
     async openProduct(asin) {
       const page = await pages.live()
-      await boxed(page.goto(productUrl(asin), { waitUntil: 'domcontentloaded', timeout: 15000 }), 20000, 'goto')
+      await boxed(page.goto(productUrl(asin), { waitUntil: 'commit', timeout: 15000 }), 20000, 'goto')
+      await boxed(page.locator(BUY_NOW).first().waitFor({ state: 'attached', timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'buy now')
+        .catch(() => {}) // no Buy Now: the parser reports the page as not buyable
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
     },
 
@@ -124,29 +166,43 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
         console.warn('Amazon Buy Now click failed:', errorSummary(e))
         return 'unknown'
       }
+      return buyNowResult(page)
+    },
 
-      const branches: Promise<BuyNowResult>[] = [
-        // Thank-you URLs count as 'checkout' on purpose: the buyer checks for an order placed by Buy Now itself.
-        page.waitForURL(/\/(checkout|gp\/buy)\/|thankyou/i, { timeout: RACE_TIMEOUT_MS }).then(() => 'checkout' as const),
-        page.waitForSelector(POPUP_IFRAME, { timeout: RACE_TIMEOUT_MS }).then(() => 'popup' as const),
-        page.waitForURL(/\/ap\/(signin|mfa|cvf)/, { timeout: RACE_TIMEOUT_MS }).then(() => 'signin' as const),
-        // Side panel on the product page (no URL change): checkoutHtml() clicks through it.
-        page.locator(PROCEED_TO_CHECKOUT).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: RACE_TIMEOUT_MS }).then(() => {
-          console.log('[amazon] Buy Now opened the Proceed to checkout side panel')
-          return 'checkout' as const
-        }),
-      ]
-      for (const b of branches) b.catch(() => {}) // losers must not leave unhandled rejections
-
-      let timer: ReturnType<typeof setTimeout>
-      const deadline = new Promise<BuyNowResult>(resolve => {
-        timer = setTimeout(() => resolve('unknown'), RACE_TIMEOUT_MS)
-      })
+    // Chrome posts the Buy Now form itself (its cookies, its TLS), from an amazon.ca
+    // page so the cookies go with it. The form comes from buyNowForm(), which never
+    // returns a 1-Click form. No route(), no Node request.
+    async submitBuyNow(form: FormRequest, asin: string): Promise<BuyNowResult> {
+      const page = await pages.live()
       try {
-        return await Promise.race([Promise.any(branches).catch((): BuyNowResult => 'unknown'), deadline])
-      } finally {
-        clearTimeout(timer!)
+        if (!onAmazonCa(page.url())) {
+          await boxed(page.goto(productUrl(asin), { waitUntil: 'commit', timeout: 15000 }), 20000, 'goto')
+        }
+        await boxed(
+          page.evaluate(({ action, fields }: FormRequest) => {
+            const f = document.createElement('form')
+            f.method = 'post'
+            f.action = action
+            f.style.display = 'none'
+            for (const [name, value] of fields) {
+              const input = document.createElement('input')
+              input.type = 'hidden'
+              input.name = name
+              input.value = value
+              f.appendChild(input)
+            }
+            ;(document.body ?? document.documentElement).appendChild(f)
+            // After evaluate returns: the navigation would destroy its context.
+            setTimeout(() => f.submit(), 0)
+          }, form),
+          STEP_TIMEOUT_MS,
+          'submit Buy Now',
+        )
+      } catch (e) {
+        console.warn('Amazon Buy Now submit failed:', errorSummary(e))
+        return 'unknown'
       }
+      return buyNowResult(page)
     },
 
     async checkoutHtml() {
@@ -260,6 +316,14 @@ export async function openSession(
       })
       if (res.body === null) return '' // non-2xx still returns a body; the parser classifies it
       return (await readUntil(res.body, createBuyBoxScanner())).html
+    },
+    async park(asin) {
+      try {
+        const live = await pages.live()
+        await boxed(live.goto(productUrl(asin), { waitUntil: 'commit', timeout: 15000 }), 20000, 'goto')
+      } catch (e) {
+        console.warn('Amazon page not parked:', errorSummary(e))
+      }
     },
     driver: makeDriver(pages, evidenceDir),
     onClose(cb) {
