@@ -31,3 +31,25 @@ it('never throws on network failure', async () => {
   const { pingHealthcheck } = await import('../src/healthcheck.ts')
   await expect(pingHealthcheck('https://hc-ping.com/abc')).resolves.toBeUndefined()
 })
+
+it('pingEvery pings at most once per interval', async () => {
+  vi.mocked(axios.get).mockResolvedValue({ status: 200 })
+  const { pingEvery } = await import('../src/healthcheck.ts')
+  let now = 1_000_000
+  const ping = pingEvery('https://hc-ping.com/abc', 30_000, () => now)
+  ping()
+  now += 1_000
+  ping()
+  now += 28_999
+  ping()
+  expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(1)
+  now += 1
+  ping()
+  expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(2)
+})
+
+it('pingEvery does nothing without a URL', async () => {
+  const { pingEvery } = await import('../src/healthcheck.ts')
+  pingEvery(undefined, 30_000)()
+  expect(vi.mocked(axios.get)).not.toHaveBeenCalled()
+})

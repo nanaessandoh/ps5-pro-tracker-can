@@ -8,7 +8,8 @@ import type { Notification } from '../notify.ts'
 export interface WatcherDeps {
   config: AmazonConfig
   fetchProduct: (asin: string) => Promise<string>
-  purchase: (asin: string) => Promise<PurchaseOutcome>
+  /** Gets the HTML of the check that found stock (hybrid/direct buy from it). */
+  purchase: (asin: string, productHtml: string) => Promise<PurchaseOutcome>
   lock: Lock
   notify: (n: Notification) => Promise<void>
   now?: () => number
@@ -29,24 +30,36 @@ const LOGGED_OUT_MESSAGE = 'Amazon session signed out. Run `npm run amazon:login
 
 type EventKind = 'check' | 'blocked' | 'error' | 'attempt'
 type Sticky = 'loggedOut' | 'dryRunLatched'
-type Fetched = { asin: string; state: ProductState } | { asin: string; error: unknown }
-
-/**
- * Fixed-rate polling: the interval runs from the start of a tick, so fetch time
- * does not stretch it (5s, not 5s + ~1.4s). Ticks never overlap: a tick longer
- * than the interval is followed by the next one at once.
- */
-export function nextTickDelay(intervalMs: number, elapsedMs: number): number {
-  return Math.max(0, intervalMs - elapsedMs)
-}
+type Fetched = { asin: string; state: ProductState; html: string } | { asin: string; error: unknown }
+// Weight of the newest check in the average check time.
+const AVG_WEIGHT = 0.2
 
 const link = (asin: string) => `https://www.amazon.ca/dp/${asin}`
+
+/** Sent when Amazon asks the bank to verify the payment after Place order. */
+export function bankCheckNotification(asin: string): Notification {
+  return {
+    title: `${TITLE} Enter Bank PIN`,
+    message: `Amazon is verifying the payment for ${asin} with your bank. Enter the PIN from your banking app in the Chrome window on the Mac.`,
+    priority: 5,
+    click: 'https://www.amazon.ca/gp/css/order-history',
+  }
+}
 const errMsg = errorSummary
 
 export class AmazonWatcher {
   private readonly deps: WatcherDeps
   private readonly now: () => number
-  private running = false
+  // Ticks running now (up to config.parallelChecks), and whether a purchase is.
+  private inFlight = 0
+  private buying = false
+  // Shutting down: no new checks, no new purchases.
+  private stopped = false
+  // Ticks are numbered as they start. A clean result ends backoff only if its tick
+  // started after the block was seen: an older, slower check proves nothing.
+  private tickSeq = 0
+  private blockedSeq = -1
+  private avgCheckMs: number | null = null
   // Sticky latches survive until restart; lockHeld mirrors the lock file and may come and go.
   private sticky: Sticky | null = null
   private lockHeld = false
@@ -71,11 +84,28 @@ export class AmazonWatcher {
 
   /** True while a tick (fetches and any purchase) is in progress. */
   busy(): boolean {
-    return this.running
+    return this.inFlight > 0 || this.buying
   }
 
+  /** True only while a purchase runs. Checks alone may be cut short; a purchase may not. */
+  purchasing(): boolean {
+    return this.buying
+  }
+
+  /** For shutdown: later ticks do nothing and checks in flight start no purchase. A running purchase finishes. */
+  stop(): void {
+    this.stopped = true
+  }
+
+  /**
+   * Time from one tick start to the next. In backoff, the backoff delay. Otherwise
+   * AMAZON_POLL_MS, or the average check time spread over the parallel checks if
+   * that is longer (so N checks in flight finish one every avg/N ms).
+   */
   nextDelayMs(): number {
-    return this.delayMs
+    if (this.backoff) return this.delayMs
+    const { pollMs, parallelChecks } = this.deps.config
+    return Math.max(pollMs, Math.round((this.avgCheckMs ?? 0) / parallelChecks))
   }
 
   status(): WatcherStatus {
@@ -84,20 +114,23 @@ export class AmazonWatcher {
 
   // ok is false when the tick could not check Amazon at all (every fetch failed, or
   // the tick threw); callers must not treat it as a healthy check.
+  // Up to config.parallelChecks ticks may run at once; extra ticks, and ticks while a
+  // purchase runs, return at once without fetching.
   async tick(): Promise<{ ok: boolean }> {
-    if (this.running) return { ok: true }
-    this.running = true
+    if (this.stopped || this.inFlight >= this.deps.config.parallelChecks || this.buying) return { ok: true }
+    this.inFlight++
+    const seq = ++this.tickSeq
     try {
-      return { ok: await this.run() }
+      return { ok: await this.run(seq) }
     } catch (err) {
       console.error(`[amazon] tick failed: ${errMsg(err)}`)
       return { ok: false }
     } finally {
-      this.running = false
+      this.inFlight--
     }
   }
 
-  private async run(): Promise<boolean> {
+  private async run(seq: number): Promise<boolean> {
     const { config, fetchProduct, lock } = this.deps
 
     const held = lock.read()
@@ -131,11 +164,15 @@ export class AmazonWatcher {
     )
     const t = this.now()
     console.log(
-      `[amazon] fetch ${settled.map((r, i) => `${config.asins[i]} ${ms[i]}ms ${r.status === 'fulfilled' ? 'ok' : 'failed'}`).join(', ')}`,
+      `[amazon] fetch ${settled.map((r, i) => `${config.asins[i]} ${ms[i]}ms ${r.status === 'fulfilled' ? `${Math.round(r.value.length / 1024)}KB ok` : 'failed'}`).join(', ')}`,
     )
+    const slowest = Math.max(...ms)
+    this.avgCheckMs = this.avgCheckMs === null ? slowest : (1 - AVG_WEIGHT) * this.avgCheckMs + AVG_WEIGHT * slowest
+    // Another tick started a purchase while this one fetched (its results are stale), or shutting down.
+    if (this.buying || this.stopped) return true
     const fetched: Fetched[] = settled.map((r, i) =>
       r.status === 'fulfilled'
-        ? { asin: config.asins[i], state: parseProductPage(r.value) }
+        ? { asin: config.asins[i], state: parseProductPage(r.value), html: r.value }
         : { asin: config.asins[i], error: r.reason },
     )
 
@@ -163,7 +200,7 @@ export class AmazonWatcher {
     }
     this.lastCheck = t
 
-    await this.updateBackoff(blocked)
+    await this.updateBackoff(blocked, seq)
 
     if (loggedOut) {
       this.sticky = 'loggedOut'
@@ -176,7 +213,9 @@ export class AmazonWatcher {
 
     for (const f of fetched) {
       if ('error' in f || !isBuyable(f.state, f.asin, config.maxItemPrice)) continue
-      await this.attempt(f.asin, f.state)
+      // lockHeld: an order (or uncertain order) happened while this check was in flight.
+      if (this.buying || this.stopped || this.lockHeld) return true
+      await this.attempt(f.asin, f.state, f.html)
       return true
     }
     return true
@@ -203,8 +242,9 @@ export class AmazonWatcher {
     }
   }
 
-  private async updateBackoff(blocked: boolean): Promise<void> {
+  private async updateBackoff(blocked: boolean, seq: number): Promise<void> {
     if (blocked) {
+      this.blockedSeq = this.tickSeq
       this.backoff = true
       this.delayMs = Math.min(Math.max(this.delayMs * 2, MIN_BACKOFF_MS), MAX_BACKOFF_MS)
       if (!this.blockedNotified) {
@@ -215,7 +255,7 @@ export class AmazonWatcher {
           priority: 4,
         })
       }
-    } else if (this.backoff) {
+    } else if (this.backoff && seq > this.blockedSeq) {
       this.backoff = false
       this.blockedNotified = false
       this.delayMs = this.deps.config.pollMs
@@ -223,7 +263,7 @@ export class AmazonWatcher {
     }
   }
 
-  private async attempt(asin: string, state: ProductState): Promise<void> {
+  private async attempt(asin: string, state: ProductState, productHtml: string): Promise<void> {
     const t = this.now()
     this.purchaseTimes = this.purchaseTimes.filter((p) => p > t - RATE_WINDOW_MS)
     if (this.purchaseTimes.length >= RATE_MAX) {
@@ -246,10 +286,13 @@ export class AmazonWatcher {
     }
 
     let outcome: PurchaseOutcome
+    this.buying = true
     try {
-      outcome = await this.deps.purchase(asin)
+      outcome = await this.deps.purchase(asin, productHtml)
     } catch (err) {
       outcome = { kind: 'aborted', asin, reason: errMsg(err) }
+    } finally {
+      this.buying = false
     }
 
     // Phantom stock: the product page shows Buy Now but checkout says sold out. Such an

@@ -4,11 +4,12 @@ import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'
 import { openSession, PROFILE_DIR, type AmazonSession } from './session.ts'
 import { attemptPurchase } from './buyer.ts'
-import { AmazonWatcher, nextTickDelay } from './watcher.ts'
+import { AmazonWatcher, bankCheckNotification } from './watcher.ts'
+import { startTicker } from './ticker.ts'
 import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
 import { createShutdown } from '../shutdown.ts'
-import { pingHealthcheck } from '../healthcheck.ts'
+import { pingEvery, pingHealthcheck } from '../healthcheck.ts'
 import { parseMemoryLimits } from '../config.ts'
 import { formatMemory, startMemoryGuard } from '../memory.ts'
 
@@ -40,11 +41,18 @@ try {
   )
   process.exit(1)
 }
+// Hybrid posts Buy Now from the Chrome page, which must already be on amazon.ca.
+await session.park(config.asins[0])
+
+// Not awaited: the purchase keeps waiting for the confirmation while ntfy sends.
+function onBankCheck(asin: string): void {
+  sendNotification(bankCheckNotification(asin)).catch(err => console.error('Bank-check notification failed:', errorSummary(err)))
+}
 
 const watcher = new AmazonWatcher({
   config,
   fetchProduct: asin => session.fetchProduct(asin),
-  purchase: asin => attemptPurchase(asin, { driver: session.driver, config, lock }),
+  purchase: (asin, html) => attemptPurchase(asin, html, { driver: session.driver, config, lock, onBankCheck }),
   lock,
   notify: sendNotification,
 })
@@ -52,23 +60,17 @@ const watcher = new AmazonWatcher({
 const lastTickRef: { timestamp: Date | null } = { timestamp: null }
 scheduleHeartbeat(lastTickRef, { summary: now => watcher.summary(now) }, '🛒 Amazon Auto-Buy Alive')
 
-let timer: ReturnType<typeof setTimeout> | null = null
-let stopped = false
+// Checks run up to several times a second; the dead-man's switch needs far fewer pings.
+const HEALTHCHECK_EVERY_MS = 30_000
+const pingAlive = pingEvery(config.healthcheckUrl, HEALTHCHECK_EVERY_MS)
 
-async function tickLoop(): Promise<void> {
-  timer = null
-  const started = Date.now()
-  try {
-    // A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
-    const { ok } = await watcher.tick()
-    if (ok) {
-      lastTickRef.timestamp = new Date()
-      void pingHealthcheck(config.healthcheckUrl)
-    }
-  } catch (err) {
-    console.error('[amazon] tick error:', err)
+// A tick where every fetch failed checked nothing: no heartbeat time, no healthcheck ping.
+async function tick(): Promise<void> {
+  const { ok } = await watcher.tick()
+  if (ok) {
+    lastTickRef.timestamp = new Date()
+    pingAlive()
   }
-  if (!stopped) timer = setTimeout(() => void tickLoop(), nextTickDelay(watcher.nextDelayMs(), Date.now() - started))
 }
 
 const held = lock.read()
@@ -82,15 +84,18 @@ sendNotification({
     `Mode: ${config.dryRun ? 'DRY RUN' : 'ARMED'}`,
     `ASINs: ${config.asins.join(', ')}`,
     `Interval: ${Math.round(config.pollMs / 1000)}s`,
+    `Buy mode: ${config.buyMode}`,
+    `Parallel checks: ${config.parallelChecks}`,
     lockLine,
   ].join('\n'),
   priority: 4,
   tags: ['shopping_cart'],
 }).catch(err => console.error('Startup notification failed:', err))
 
-void tickLoop()
+// Up to AMAZON_PARALLEL_CHECKS checks in flight, started nextDelayMs() apart.
+const ticker = startTicker({ tick, maxInFlight: config.parallelChecks, delayMs: () => watcher.nextDelayMs() })
 
-const shutdown = createShutdown({
+const shutdownProcess = createShutdown({
   notify: async reason => {
     await sendNotification({
       title: '🛒 Amazon Auto-Buy Stopped',
@@ -100,8 +105,7 @@ const shutdown = createShutdown({
     })
   },
   cleanup: async () => {
-    stopped = true
-    if (timer) clearTimeout(timer)
+    ticker.stop()
     stopMemoryGuard()
     await session.close()
   },
@@ -109,14 +113,22 @@ const shutdown = createShutdown({
   timeoutMs: 5000,
 })
 
+// Every shutdown stops the watcher first: a check in flight must not start a
+// purchase while the notification goes out and Chrome closes.
+function shutdown(reason: string, code: number): Promise<void> {
+  watcher.stop()
+  return shutdownProcess(reason, code)
+}
+
 // Planned restart before macOS kills us; launchd KeepAlive starts it again.
-// Never mid-tick: a tick may be placing an order.
+// Never mid-purchase. A check in flight is cut short: with parallel checks one
+// almost always is, so waiting for none would never restart.
 const stopMemoryGuard = startMemoryGuard({
   ...memoryLimits,
   checkEveryMs: 60_000,
   label: 'Amazon Auto-Buy',
   notify: sendNotification,
-  canRestart: () => !watcher.busy(),
+  canRestart: () => !watcher.purchasing(),
   restart: reason => { void shutdown(`${reason} — restarting`, 1) },
 })
 

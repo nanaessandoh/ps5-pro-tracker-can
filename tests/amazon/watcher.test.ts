@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { AmazonWatcher, type WatcherDeps } from '../../src/amazon/watcher.ts'
+import { AmazonWatcher, bankCheckNotification, type WatcherDeps } from '../../src/amazon/watcher.ts'
 import type { AmazonConfig } from '../../src/amazon/config.ts'
 import type { Lock, LockState } from '../../src/amazon/lock.ts'
 import type { PurchaseOutcome } from '../../src/amazon/buyer.ts'
@@ -16,7 +16,7 @@ const BLOCKED = fx('product-blocked.html')
 const LOGGEDOUT = fx('product-loggedout.html')
 const SUMMARY = { itemsSubtotal: 1099.99, orderTotal: 1243.99, postalCode: 'K1A0B1', paymentPresent: true, placeOrderPresent: true, soldOut: false, sellerIds: ['A3DWYIK6Y9EEQB'] }
 
-const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+const baseConfig: AmazonConfig = { asins: [A1, A2], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1', buyMode: 'browser', parallelChecks: 1, verifyWaitMs: 600000 }
 
 function setup(over: {
   config?: Partial<AmazonConfig>
@@ -37,7 +37,7 @@ function setup(over: {
     if (p instanceof Error) throw p
     return p
   })
-  const purchase = vi.fn(async (asin: string): Promise<PurchaseOutcome> => {
+  const purchase = vi.fn(async (asin: string, _html?: string): Promise<PurchaseOutcome> => {
     const o = over.outcome ?? { kind: 'aborted', asin, reason: 'test' }
     if (o instanceof Error) throw o
     if (o.kind === 'ordered' || o.kind === 'uncertain') {
@@ -98,7 +98,7 @@ describe('AmazonWatcher', () => {
     const s = setup({ pages: { [A1]: BUYABLE_A1 } })
     await s.w.tick()
     expect(s.purchase).toHaveBeenCalledTimes(1)
-    expect(s.purchase).toHaveBeenCalledWith(A1)
+    expect(s.purchase).toHaveBeenCalledWith(A1, BUYABLE_A1)
     const n = s.notified[0]
     expect(n.title).toBe('🛒 Amazon Auto-Buy PS5 Pro Detected')
     expect(n.priority).toBe(5)
@@ -111,13 +111,13 @@ describe('AmazonWatcher', () => {
     const s = setup({ pages: { [A1]: BUYABLE_A1, [A2]: BUYABLE_A2 } })
     await s.w.tick()
     expect(s.purchase).toHaveBeenCalledTimes(1)
-    expect(s.purchase).toHaveBeenCalledWith(A1)
+    expect(s.purchase).toHaveBeenCalledWith(A1, BUYABLE_A1)
   })
 
   it('config order wins over fetch order', async () => {
     const s = setup({ config: { asins: [A2, A1] }, pages: { [A1]: BUYABLE_A1, [A2]: BUYABLE_A2 } })
     await s.w.tick()
-    expect(s.purchase).toHaveBeenCalledWith(A2)
+    expect(s.purchase).toHaveBeenCalledWith(A2, BUYABLE_A2)
   })
 
   // Phantom stock (2026-12-04): the product page shows Buy Now but checkout says
@@ -355,7 +355,7 @@ describe('AmazonWatcher', () => {
   it('fetch rejection counts as error, tick continues with other ASIN', async () => {
     const s = setup({ pages: { [A1]: new Error('timeout'), [A2]: BUYABLE_A2 } })
     await s.w.tick()
-    expect(s.purchase).toHaveBeenCalledWith(A2)
+    expect(s.purchase).toHaveBeenCalledWith(A2, BUYABLE_A2)
     expect(s.w.summary(1_000_000)).toContain('errors: 1')
   })
 
@@ -438,7 +438,7 @@ describe('AmazonWatcher', () => {
     await s.w.tick()
     const lines = log.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('[amazon] fetch'))
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain(`${A1} 532ms ok`)
+    expect(lines[0]).toContain(`${A1} 532ms 0KB ok`)
     expect(lines[0]).toMatch(new RegExp(`${A2} \\d+ms failed`))
   })
 
@@ -525,22 +525,151 @@ describe('AmazonWatcher', () => {
     expect(text).toContain('purchase attempts: 1')
     expect(text).toContain('status: locked')
   })
+
+  it('purchasing() is true only while a purchase runs, not during checks', async () => {
+    const s = setup({ config: { asins: [A1] }, pages: { [A1]: BUYABLE_A1 } })
+    let release!: (html: string) => void
+    s.fetchProduct.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+    let during: boolean | null = null
+    s.purchase.mockImplementation(async (asin: string) => {
+      during = s.w.purchasing()
+      return { kind: 'aborted', asin, reason: 'test' }
+    })
+    const tick = s.w.tick()
+    expect(s.w.busy()).toBe(true)
+    expect(s.w.purchasing()).toBe(false)
+    release(BUYABLE_A1)
+    await tick
+    expect(during).toBe(true)
+    expect(s.w.purchasing()).toBe(false)
+  })
+
+  describe('stop()', () => {
+    it('later ticks do not fetch', async () => {
+      const s = setup()
+      s.w.stop()
+      await expect(s.w.tick()).resolves.toEqual({ ok: true })
+      expect(s.fetchProduct).not.toHaveBeenCalled()
+    })
+
+    it('a check in flight when stopped never starts a purchase', async () => {
+      const s = setup({ config: { asins: [A1] } })
+      let release!: (html: string) => void
+      s.fetchProduct.mockImplementationOnce(() => new Promise<string>((r) => { release = r }))
+      const tick = s.w.tick()
+      s.w.stop()
+      release(BUYABLE_A1)
+      await tick
+      expect(s.purchase).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('parallel checks', () => {
+    // Fetches that resolve only when the test says so.
+    function manual(s: ReturnType<typeof setup>) {
+      const pending: ((html: string) => void)[] = []
+      s.fetchProduct.mockImplementation(() => new Promise<string>((r) => { pending.push(r) }))
+      return pending
+    }
+
+    it('two ticks in flight that both see stock start one purchase', async () => {
+      const s = setup({ config: { asins: [A1], parallelChecks: 2 } })
+      const pending = manual(s)
+      const t1 = s.w.tick()
+      const t2 = s.w.tick()
+      expect(pending).toHaveLength(2)
+      pending[0](BUYABLE_A1)
+      pending[1](BUYABLE_A1)
+      await Promise.all([t1, t2])
+      expect(s.purchase).toHaveBeenCalledTimes(1)
+    })
+
+    it('a third tick with parallelChecks 2 does not fetch', async () => {
+      const s = setup({ config: { asins: [A1], parallelChecks: 2 } })
+      const pending = manual(s)
+      const t1 = s.w.tick()
+      const t2 = s.w.tick()
+      await expect(s.w.tick()).resolves.toEqual({ ok: true })
+      expect(s.fetchProduct).toHaveBeenCalledTimes(2)
+      pending.forEach((r) => r(OOS))
+      await Promise.all([t1, t2])
+    })
+
+    it('ticks during a purchase do not fetch', async () => {
+      const s = setup({ config: { asins: [A1], parallelChecks: 2 }, pages: { [A1]: BUYABLE_A1 } })
+      let finish!: (o: PurchaseOutcome) => void
+      s.purchase.mockImplementationOnce(() => new Promise<PurchaseOutcome>((r) => { finish = r }))
+      const buying = s.w.tick()
+      await vi.waitFor(() => expect(s.purchase).toHaveBeenCalledTimes(1))
+      expect(s.w.busy()).toBe(true)
+      await expect(s.w.tick()).resolves.toEqual({ ok: true })
+      expect(s.fetchProduct).toHaveBeenCalledTimes(1)
+      finish({ kind: 'aborted', asin: A1, reason: 'test' })
+      await buying
+      expect(s.w.busy()).toBe(false)
+    })
+
+    it('a check that finishes after an order starts no purchase and sends no Attempt Failed', async () => {
+      const s = setup({
+        config: { asins: [A1], parallelChecks: 2 },
+        outcome: { kind: 'ordered', asin: A1, orderId: '1', summary: SUMMARY },
+      })
+      const pending = manual(s)
+      const first = s.w.tick()
+      const late = s.w.tick()
+      pending[0](BUYABLE_A1)
+      await first
+      pending[1](BUYABLE_A1)
+      await late
+      expect(s.purchase).toHaveBeenCalledTimes(1)
+      expect(s.titles()).not.toContain('🛒 Amazon Auto-Buy Attempt Failed')
+    })
+
+    it('a clean result from a check started before the block does not end backoff', async () => {
+      const s = setup({ config: { asins: [A1], parallelChecks: 2 } })
+      const pending = manual(s)
+      const older = s.w.tick()
+      const newer = s.w.tick()
+      pending[1](BLOCKED)
+      await newer
+      expect(s.w.status()).toBe('backoff')
+      pending[0](OOS)
+      await older
+      expect(s.w.status()).toBe('backoff')
+      expect(s.titles()).not.toContain('🛒 Amazon Auto-Buy Recovered')
+    })
+
+    it('a check started after the block still ends backoff', async () => {
+      const s = setup({ config: { asins: [A1], parallelChecks: 2 }, pages: { [A1]: BLOCKED } })
+      await s.w.tick()
+      s.pages[A1] = OOS
+      await s.w.tick()
+      expect(s.w.status()).toBe('watching')
+      expect(s.titles()).toContain('🛒 Amazon Auto-Buy Recovered')
+    })
+
+    it('nextDelayMs is max(pollMs, average check time / parallelChecks)', async () => {
+      const s = setup({ config: { asins: [A1], pollMs: 0, parallelChecks: 2 } })
+      expect(s.w.nextDelayMs()).toBe(0)
+      s.fetchProduct.mockImplementation(async () => { s.clock.advance(600); return OOS })
+      await s.w.tick()
+      expect(s.w.nextDelayMs()).toBe(300)
+
+      const slow = setup({ config: { asins: [A1], pollMs: 10000, parallelChecks: 2 } })
+      slow.fetchProduct.mockImplementation(async () => { slow.clock.advance(600); return OOS })
+      await slow.w.tick()
+      expect(slow.w.nextDelayMs()).toBe(10000)
+    })
+  })
 })
 
-describe('nextTickDelay (fixed-rate polling)', () => {
-  it('counts the interval from the start of the tick, not the end', async () => {
-    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
-    expect(nextTickDelay(5000, 1400)).toBe(3600)
-  })
-
-  it('starts the next tick immediately when a tick ran longer than the interval', async () => {
-    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
-    expect(nextTickDelay(5000, 5000)).toBe(0)
-    expect(nextTickDelay(5000, 30000)).toBe(0)
-  })
-
-  it('keeps a backoff delay, minus the time already spent', async () => {
-    const { nextTickDelay } = await import('../../src/amazon/watcher.ts')
-    expect(nextTickDelay(300000, 1500)).toBe(298500)
+describe('bankCheckNotification', () => {
+  it('asks for the bank PIN at priority 5', () => {
+    expect(bankCheckNotification('B0FTMY4YZ2')).toEqual({
+      title: '🛒 Amazon Auto-Buy Enter Bank PIN',
+      message: 'Amazon is verifying the payment for B0FTMY4YZ2 with your bank. Enter the PIN from your banking app in the Chrome window on the Mac.',
+      priority: 5,
+      click: 'https://www.amazon.ca/gp/css/order-history',
+    })
   })
 })

@@ -93,7 +93,8 @@ function inputValue(html: string, id: string): string | null {
 
 export function parseProductPage(html: string): ProductState {
   if (html.includes('validateCaptcha')) return { kind: 'blocked', reason: 'captcha' }
-  if (!hasId(html, 'productTitle')) return { kind: 'blocked', reason: 'no productTitle' }
+  // A streamed check stops at the end of #addToCart, before the title on signed-in pages.
+  if (!hasId(html, 'productTitle') && !hasId(html, 'addToCart')) return { kind: 'blocked', reason: 'no productTitle' }
   if (/(?:^|\s)id="nav-link-accountList-nav-line-1"[^>]*>\s*Hello, sign in/.test(html)) return { kind: 'loggedOut' }
 
   const buyNowTag = html.match(/<input[^>]*(?:^|\s)id="buy-now-button"[^>]*>/)?.[0] ?? null
@@ -189,6 +190,14 @@ export function orderIdsIn(html: string): string[] {
     if (!notOrders.has(id) && !id.startsWith('000-0000000-')) ids.add(id)
   }
   return [...ids]
+}
+
+/**
+ * Amazon's "Verify payment" page after Place order: the bank (3-D Secure) wants the
+ * owner's PIN. Its step-up form is on no normal checkout page (capture, 2026-12-10).
+ */
+export function isBankCheck(html: string): boolean {
+  return hasId(html, 'pmts-form-continue')
 }
 
 export function parseOrderConfirmation(html: string, url: string): { placed: boolean; orderId: string | null } {

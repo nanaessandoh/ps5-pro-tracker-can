@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { attemptPurchase, type CheckoutDriver, type BuyNowResult } from '../../src/amazon/buyer.ts'
+import { attemptPurchase, type CheckoutDriver, type BuyNowResult, type AfterPlaceOrder } from '../../src/amazon/buyer.ts'
 import type { AmazonConfig } from '../../src/amazon/config.ts'
+import { buyNowForm, placeOrderForm, type FormRequest } from '../../src/amazon/forms.ts'
 import type { Lock, LockState } from '../../src/amazon/lock.ts'
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
@@ -16,12 +17,17 @@ const checkout = (subtotal = '$1,099.99', postal = 'K1A 0B1') =>
   fx('checkout.html').replace('$91.28', subtotal).replace('K1A 0B1', postal)
 const CHECKOUT = checkout()
 
-const baseConfig: AmazonConfig = { asins: [ASIN], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1' }
+const baseConfig: AmazonConfig = { asins: [ASIN], pollMs: 10000, maxItemPrice: 1200, dryRun: false, expectPostal: 'K1A0B1', buyMode: 'browser', parallelChecks: 1, verifyWaitMs: 600000 }
 
 function setup(over: {
   config?: Partial<AmazonConfig>
+  asin?: string
+  // HTML of the check that found stock (passed to attemptPurchase).
+  productHtml?: string
   product?: string
   buyNow?: BuyNowResult
+  // Direct mode: what Amazon answers to the Node Buy Now POST.
+  buyNowPage?: { html: string; url: string }
   checkoutHtml?: string
   lockState?: LockState | null
   url?: string
@@ -29,11 +35,16 @@ function setup(over: {
   const driver = {
     openProduct: vi.fn(async () => over.product ?? PRODUCT),
     clickBuyNow: vi.fn(async () => over.buyNow ?? ('checkout' as BuyNowResult)),
+    submitBuyNow: vi.fn(async (_form: FormRequest, _asin: string) => over.buyNow ?? ('checkout' as BuyNowResult)),
+    requestBuyNow: vi.fn(async (_form: FormRequest, _asin: string) => over.buyNowPage ?? { html: fx('checkout-http.html'), url: CHECKOUT_URL }),
+    requestPlaceOrder: vi.fn(async (_form: FormRequest, _referer: string) => ({ html: CONFIRM, url: CONFIRM_URL })),
+    showInBrowser: vi.fn(async (_url: string) => {}),
     checkoutHtml: vi.fn(async () => over.checkoutHtml ?? CHECKOUT),
     currentUrl: vi.fn(() => over.url ?? CHECKOUT_URL),
     clickPlaceOrder: vi.fn(async () => {}),
+    waitAfterPlaceOrder: vi.fn(async (_t: number): Promise<AfterPlaceOrder> => ({ kind: 'confirmed', html: CONFIRM, url: CONFIRM_URL })),
     waitForConfirmation: vi.fn(async (_t: number) => ({ html: CONFIRM, url: CONFIRM_URL }) as { html: string; url: string } | null),
-    saveEvidence: vi.fn(async (_label: string): Promise<string | null> => '/ev/attempt.html'),
+    saveEvidence: vi.fn(async (_label: string, _html?: string): Promise<string | null> => '/ev/attempt.html'),
   }
   const lock = {
     read: vi.fn(() => over.lockState ?? null),
@@ -41,8 +52,10 @@ function setup(over: {
     markPlaced: vi.fn((_id: string | null) => {}),
   }
   const config = { ...baseConfig, ...over.config }
-  const run = () => attemptPurchase(ASIN, { driver: driver as CheckoutDriver, config, lock: lock as Lock })
-  return { driver, lock, run }
+  const onBankCheck = vi.fn((_asin: string) => {})
+  const run = () =>
+    attemptPurchase(over.asin ?? ASIN, over.productHtml ?? PRODUCT, { driver: driver as CheckoutDriver, config, lock: lock as Lock, onBankCheck })
+  return { driver, lock, run, onBankCheck }
 }
 
 describe('attemptPurchase', () => {
@@ -83,7 +96,7 @@ describe('attemptPurchase', () => {
       const out = await run()
       expect(out).toMatchObject({ kind: 'aborted', reason: 'no place order button' })
       expect(driver.saveEvidence).toHaveBeenCalledWith('no place order button')
-      expect(logLine()).toMatch(/^\[amazon\] \d{4}-\d{2}-\d{2}T.*Z attempt B0DGYL8TDZ: aborted — no place order button/)
+      expect(logLine()).toMatch(/^\[amazon\] \d{4}-\d{2}-\d{2}T.*Z attempt B0DGYL8TDZ \(browser\): aborted — no place order button/)
       expect(logLine()).toMatch(/product \d+ms, buyNow \d+ms, checkout \d+ms/)
       expect(logLine()).toContain('evidence /ev/attempt.html')
     })
@@ -92,7 +105,7 @@ describe('attemptPurchase', () => {
       const { driver, run } = setup()
       expect((await run()).kind).toBe('ordered')
       expect(driver.saveEvidence).not.toHaveBeenCalled()
-      expect(logLine()).toContain('attempt B0DGYL8TDZ: ordered')
+      expect(logLine()).toContain('attempt B0DGYL8TDZ (browser): ordered')
     })
 
     it('dry run and locked: no evidence', async () => {
@@ -109,7 +122,7 @@ describe('attemptPurchase', () => {
       await a.run()
       expect(a.driver.saveEvidence).toHaveBeenCalledWith('popup')
       const b = setup()
-      b.driver.waitForConfirmation.mockResolvedValue(null)
+      b.driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'timeout' })
       await b.run()
       expect(b.driver.saveEvidence).toHaveBeenCalledWith('no confirmation after Place order')
     })
@@ -150,20 +163,21 @@ describe('attemptPurchase', () => {
     expect(lock.writePending).toHaveBeenCalledWith(ASIN)
     expect(lock.writePending.mock.invocationCallOrder[0]).toBeLessThan(driver.clickPlaceOrder.mock.invocationCallOrder[0])
     expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
-    expect(driver.waitForConfirmation).toHaveBeenCalledWith(30000)
+    expect(driver.waitAfterPlaceOrder).toHaveBeenCalledWith(30000)
+    expect(driver.waitForConfirmation).not.toHaveBeenCalled()
     expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
   })
 
   it('armed: no confirmation -> uncertain, lock stays pending', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockResolvedValue(null)
-    expect(await run()).toMatchObject({ kind: 'uncertain', asin: ASIN })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'timeout' })
+    expect(await run()).toMatchObject({ kind: 'uncertain', asin: ASIN, reason: 'no confirmation after Place order' })
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
 
   it('armed: non-placed confirmation page -> uncertain', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockResolvedValue({ html: CHECKOUT, url: 'https://www.amazon.ca/checkout/p/p-1/spc' })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'confirmed', html: CHECKOUT, url: 'https://www.amazon.ca/checkout/p/p-1/spc' })
     expect(await run()).toMatchObject({ kind: 'uncertain' })
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
@@ -176,9 +190,9 @@ describe('attemptPurchase', () => {
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
 
-  it('armed: waitForConfirmation throws -> uncertain', async () => {
+  it('armed: waitAfterPlaceOrder throws -> uncertain', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockRejectedValue(new Error('nav'))
+    driver.waitAfterPlaceOrder.mockRejectedValue(new Error('nav'))
     expect(await run()).toMatchObject({ kind: 'uncertain' })
     expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
     expect(lock.markPlaced).not.toHaveBeenCalled()
@@ -381,5 +395,259 @@ describe('attemptPurchase', () => {
     const { driver, run } = setup({ lockState: { state: 'placed', at: 'x', asin: ASIN, orderId: null } })
     expect(await run()).toMatchObject({ kind: 'aborted', reason: 'locked' })
     expect(driver.openProduct).not.toHaveBeenCalled()
+  })
+})
+
+describe('bank check after Place order', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('bank check -> onBankCheck once, waits verifyWaitMs, then ordered', async () => {
+    const { driver, lock, run, onBankCheck } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    expect(await run()).toMatchObject({ kind: 'ordered', orderId: '702-1234567-1234567' })
+    expect(onBankCheck).toHaveBeenCalledOnce()
+    expect(onBankCheck).toHaveBeenCalledWith(ASIN)
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(600000)
+    expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    const line = vi.mocked(console.log).mock.calls.map(c => String(c[0])).find(l => l.includes('attempt')) ?? ''
+    expect(line).toMatch(/verify \d+ms/)
+  })
+
+  it('bank check then no confirmation -> uncertain, lock stays pending', async () => {
+    const { driver, lock, run } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    driver.waitForConfirmation.mockResolvedValue(null)
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'no confirmation after bank check' })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('a throwing onBankCheck still waits for the confirmation', async () => {
+    const { driver, run, onBankCheck } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    onBankCheck.mockImplementation(() => { throw new Error('ntfy down') })
+    expect(await run()).toMatchObject({ kind: 'ordered' })
+  })
+
+  it('uses the configured verifyWaitMs', async () => {
+    const { driver, run } = setup({ config: { verifyWaitMs: 45000 } })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    await run()
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(45000)
+  })
+})
+
+describe('buy modes', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const H_ASIN = 'B0GJGZ278G'
+  const SIGNED_IN = fx('product-buybox-signedin.html')
+  const hybrid = (over: Parameters<typeof setup>[0] = {}) =>
+    setup({ asin: H_ASIN, productHtml: SIGNED_IN, checkoutHtml: checkout('$29.27'), ...over, config: { buyMode: 'hybrid', ...over.config } })
+  const driverCalls = (d: ReturnType<typeof setup>['driver']) =>
+    Object.values(d).reduce((n, f) => n + (f as ReturnType<typeof vi.fn>).mock.calls.length, 0)
+
+  it('hybrid posts the Buy Now form, never opens the product page', async () => {
+    const { driver, run } = hybrid()
+    expect(await run()).toMatchObject({ kind: 'ordered', asin: H_ASIN })
+    expect(driver.submitBuyNow).toHaveBeenCalledOnce()
+    expect(driver.submitBuyNow).toHaveBeenCalledWith(buyNowForm(SIGNED_IN), H_ASIN)
+    expect(driver.openProduct).not.toHaveBeenCalled()
+    expect(driver.clickBuyNow).not.toHaveBeenCalled()
+  })
+
+  it("hybrid without a buy now form -> aborted 'no buy now form', nothing posted", async () => {
+    const { driver, lock, run } = hybrid({ productHtml: SIGNED_IN.replace('name="submit.buy-now"', 'name="submit.other"') })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'no buy now form' })
+    expect(driver.submitBuyNow).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it("hybrid: signin -> aborted 'signin after Buy Now'", async () => {
+    const { driver, run } = hybrid({ buyNow: 'signin' })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'signin after Buy Now' })
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('hybrid: thank-you URL after Buy Now -> uncertain, pending lock', async () => {
+    const { driver, lock, run } = hybrid({ url: CONFIRM_URL })
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'order placed by Buy Now' })
+    expect(lock.writePending).toHaveBeenCalledWith(H_ASIN)
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('hybrid: submitBuyNow throws -> aborted before order', async () => {
+    const { driver, lock, run } = hybrid()
+    driver.submitBuyNow.mockRejectedValue(new Error('evaluate failed'))
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'error before order: evaluate failed' })
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('dry run in hybrid -> dryRun, Place order never clicked', async () => {
+    const { driver, lock, run } = hybrid({ config: { dryRun: true } })
+    expect((await run()).kind).toBe('dryRun')
+    expect(driver.submitBuyNow).toHaveBeenCalledOnce()
+    expect(driver.clickPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it("the attempt log line names the mode: '(hybrid)'", async () => {
+    const { run } = hybrid()
+    await run()
+    const line = vi.mocked(console.log).mock.calls.map(c => String(c[0])).find(l => l.includes('attempt')) ?? ''
+    expect(line).toContain(`attempt ${H_ASIN} (hybrid): ordered`)
+  })
+
+  it('browser mode uses openProduct + clickBuyNow, never submitBuyNow', async () => {
+    const { driver, run } = setup()
+    expect((await run()).kind).toBe('ordered')
+    expect(driver.openProduct).toHaveBeenCalledWith(ASIN)
+    expect(driver.clickBuyNow).toHaveBeenCalledOnce()
+    expect(driver.submitBuyNow).not.toHaveBeenCalled()
+  })
+
+  it.each(['browser', 'hybrid'] as const)('%s: product HTML not buyable -> aborted before any driver call', async (buyMode) => {
+    const { driver, run } = setup({ config: { buyMode }, productHtml: fx('product-oos-thirdparty.html') })
+    const out = await run()
+    expect(out).toMatchObject({ kind: 'aborted' })
+    expect((out as { reason: string }).reason).toMatch(/not buyable/)
+    // saveEvidence runs after every failed attempt; nothing else may.
+    expect(driverCalls(driver) - driver.saveEvidence.mock.calls.length).toBe(0)
+  })
+})
+
+describe('direct mode (Buy Now and Place order posted from Node)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const D_ASIN = 'B0GJGZ278G'
+  const SIGNED_IN = fx('product-buybox-signedin.html')
+  const HTTP = fx('checkout-http.html')
+  const BANK_URL = 'https://www.amazon.ca/checkout/p/p-1/spc/place-order?verify=1'
+  const direct = (over: Parameters<typeof setup>[0] = {}) =>
+    setup({ asin: D_ASIN, productHtml: SIGNED_IN, ...over, config: { buyMode: 'direct', ...over.config } })
+
+  it('posts Buy Now and Place order from Node; Chrome never loads or clicks', async () => {
+    const { driver, lock, run } = direct()
+    expect(await run()).toMatchObject({ kind: 'ordered', asin: D_ASIN, orderId: '702-1234567-1234567' })
+    expect(driver.requestBuyNow).toHaveBeenCalledWith(buyNowForm(SIGNED_IN), D_ASIN)
+    expect(driver.requestPlaceOrder).toHaveBeenCalledWith(placeOrderForm(HTTP), CHECKOUT_URL)
+    expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    for (const f of [driver.openProduct, driver.clickBuyNow, driver.submitBuyNow, driver.checkoutHtml, driver.clickPlaceOrder]) {
+      expect(f).not.toHaveBeenCalled()
+    }
+  })
+
+  it('dry run never posts Place order', async () => {
+    const { driver, lock, run } = direct({ config: { dryRun: true } })
+    expect((await run()).kind).toBe('dryRun')
+    expect(driver.requestBuyNow).toHaveBeenCalledOnce()
+    expect(driver.requestPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('writes the pending lock before posting Place order', async () => {
+    const { driver, lock, run } = direct()
+    await run()
+    expect(lock.writePending).toHaveBeenCalledWith(D_ASIN)
+    expect(lock.writePending.mock.invocationCallOrder[0]).toBeLessThan(driver.requestPlaceOrder.mock.invocationCallOrder[0])
+  })
+
+  it('bank check -> onBankCheck, showInBrowser, then ordered', async () => {
+    const { driver, run, onBankCheck } = direct()
+    driver.requestPlaceOrder.mockResolvedValue({ html: fx('bankcheck.html'), url: BANK_URL })
+    expect(await run()).toMatchObject({ kind: 'ordered', orderId: '702-1234567-1234567' })
+    expect(onBankCheck).toHaveBeenCalledWith(D_ASIN)
+    expect(driver.showInBrowser).toHaveBeenCalledWith(BANK_URL)
+    expect(onBankCheck.mock.invocationCallOrder[0]).toBeLessThan(driver.showInBrowser.mock.invocationCallOrder[0])
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(600000)
+  })
+
+  it('bank check: a failing showInBrowser still waits for the confirmation', async () => {
+    const { driver, run } = direct()
+    driver.requestPlaceOrder.mockResolvedValue({ html: fx('bankcheck.html'), url: BANK_URL })
+    driver.showInBrowser.mockRejectedValue(new Error('goto failed'))
+    expect(await run()).toMatchObject({ kind: 'ordered' })
+  })
+
+  it('bank check then no confirmation -> uncertain, lock pending', async () => {
+    const { driver, lock, run } = direct()
+    driver.requestPlaceOrder.mockResolvedValue({ html: fx('bankcheck.html'), url: BANK_URL })
+    driver.waitForConfirmation.mockResolvedValue(null)
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'no confirmation after bank check' })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('Place order throws -> uncertain, lock pending, never retried', async () => {
+    const { driver, lock, run } = direct()
+    driver.requestPlaceOrder.mockRejectedValue(new Error('socket hang up'))
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'error after Place order: socket hang up' })
+    expect(driver.requestPlaceOrder).toHaveBeenCalledOnce()
+    expect(lock.writePending).toHaveBeenCalled()
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it("unknown page after Place order -> uncertain 'unknown page after Place order'", async () => {
+    const { driver, lock, run } = direct()
+    driver.requestPlaceOrder.mockResolvedValue({ html: HTTP, url: CHECKOUT_URL })
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'unknown page after Place order' })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])("no place order form -> aborted before the lock (dryRun %s)", async (dryRun) => {
+    const { driver, lock, run } = direct({ config: { dryRun }, buyNowPage: { html: HTTP.replace('id="spc-form"', 'id="x"'), url: CHECKOUT_URL } })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'no place order form' })
+    expect(lock.writePending).not.toHaveBeenCalled()
+    expect(driver.requestPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it("sold out at checkout -> aborted 'sold out at checkout'", async () => {
+    const { driver, lock, run } = direct({ buyNowPage: { html: fx('checkout-soldout.html'), url: CHECKOUT_URL } })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'sold out at checkout' })
+    expect(driver.requestPlaceOrder).not.toHaveBeenCalled()
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('checkout gates run on the HTTP page: subtotal over the cap aborts', async () => {
+    const { driver, run } = direct({ config: { maxItemPrice: 30 }, buyNowPage: { html: HTTP.replace('$29.27', '$30.50'), url: CHECKOUT_URL } })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'subtotal 30.5 > cap 30' })
+    expect(driver.requestPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it("sign-in page after Buy Now -> aborted 'signin after Buy Now'", async () => {
+    const { run } = direct({ buyNowPage: { html: '<html>sign in</html>', url: 'https://www.amazon.ca/ap/signin?x=1' } })
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'signin after Buy Now' })
+  })
+
+  it('thank-you page after Buy Now -> uncertain, pending lock, no Place order', async () => {
+    const { driver, lock, run } = direct({ buyNowPage: { html: CONFIRM, url: CONFIRM_URL } })
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'order placed by Buy Now' })
+    expect(lock.writePending).toHaveBeenCalledWith(D_ASIN)
+    expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    expect(driver.requestPlaceOrder).not.toHaveBeenCalled()
+  })
+
+  it('Buy Now request throws -> aborted before order', async () => {
+    const { driver, lock, run } = direct()
+    driver.requestBuyNow.mockRejectedValue(new Error('timeout'))
+    expect(await run()).toMatchObject({ kind: 'aborted', reason: 'error before order: timeout' })
+    expect(lock.writePending).not.toHaveBeenCalled()
+  })
+
+  it('a failed attempt saves the HTTP page as evidence', async () => {
+    const soldOut = fx('checkout-soldout.html')
+    const { driver, run } = direct({ buyNowPage: { html: soldOut, url: CHECKOUT_URL } })
+    await run()
+    expect(driver.saveEvidence).toHaveBeenCalledWith('sold out at checkout', soldOut)
   })
 })

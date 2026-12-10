@@ -13,3 +13,18 @@ export async function pingHealthcheck(url: string | undefined, suffix = ''): Pro
     console.warn('Healthcheck ping failed:', err instanceof Error ? err.message : String(err))
   }
 }
+
+/**
+ * A ping that sends at most once per `everyMs`, for callers that succeed far more often
+ * (the Amazon watcher checks several times a second). No-op when unset. Never throws.
+ */
+export function pingEvery(url: string | undefined, everyMs: number, now: () => number = Date.now): () => void {
+  let last = -Infinity
+  return () => {
+    if (!url) return
+    const t = now()
+    if (t - last < everyMs) return
+    last = t
+    void pingHealthcheck(url)
+  }
+}
