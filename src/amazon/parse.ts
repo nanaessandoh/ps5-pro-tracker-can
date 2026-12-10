@@ -192,6 +192,14 @@ export function orderIdsIn(html: string): string[] {
   return [...ids]
 }
 
+/**
+ * Amazon's "Verify payment" page after Place order: the bank (3-D Secure) wants the
+ * owner's PIN. Its step-up form is on no normal checkout page (capture, 2026-12-10).
+ */
+export function isBankCheck(html: string): boolean {
+  return hasId(html, 'pmts-form-continue')
+}
+
 export function parseOrderConfirmation(html: string, url: string): { placed: boolean; orderId: string | null } {
   const placed = /\/thankyou|\/gp\/buy\/thankyou\//.test(url) || /Order placed, thank/i.test(html)
   const orderId = orderIdsIn(html)[0] ?? null

@@ -1,6 +1,6 @@
-import { it, expect } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
-import { parseCheckoutPage, parseOrderConfirmation, normalisePostal, orderIdsIn } from '../../src/amazon/parse.ts'
+import { parseCheckoutPage, parseOrderConfirmation, normalisePostal, orderIdsIn, isBankCheck } from '../../src/amazon/parse.ts'
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
 
@@ -52,3 +52,9 @@ it('a real order id is found next to a session id', () => {
 
 it('a confirmation whose only id is the session id has no order id', () =>
   expect(parseOrderConfirmation(`<h1>Order placed, thank you</h1><script>'sid':'111-2222222-3333333'</script>`, 'https://www.amazon.ca/x').orderId).toBeNull())
+
+describe('isBankCheck', () => {
+  it('true on the "Verify payment" bank-check page', () => expect(isBankCheck(fx('bankcheck.html'))).toBe(true))
+  it.each(['checkout.html', 'checkout-http.html', 'checkout-soldout.html', 'confirmation.html'])(
+    'false on %s', (name) => expect(isBankCheck(fx(name))).toBe(false))
+})

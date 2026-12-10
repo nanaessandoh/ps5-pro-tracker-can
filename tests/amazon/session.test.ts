@@ -415,6 +415,30 @@ describe('driver.checkoutHtml / clickPlaceOrder / waitForConfirmation', () => {
     const s = await openSession('/tmp/p')
     expect(await s.driver.waitForConfirmation(100)).toBeNull()
   })
+
+  it('waitAfterPlaceOrder returns bankCheck when the bank form appears', async () => {
+    page.waitForSelector.mockImplementation((sel: string) => (sel === '#pmts-form-continue' ? Promise.resolve({}) : never()))
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.waitAfterPlaceOrder(30000)).toEqual({ kind: 'bankCheck' })
+    expect(page.waitForSelector).toHaveBeenCalledWith('#pmts-form-continue', expect.objectContaining({ state: 'attached', timeout: 30000 }))
+  })
+
+  it('waitAfterPlaceOrder returns confirmed with html and url on the thank-you URL', async () => {
+    page.waitForURL.mockResolvedValue(undefined)
+    page.url.mockReturnValue('https://www.amazon.ca/gp/buy/thankyou/handlers/display.html')
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.waitAfterPlaceOrder(30000)).toEqual({
+      kind: 'confirmed',
+      html: '<html>page</html>',
+      url: 'https://www.amazon.ca/gp/buy/thankyou/handlers/display.html',
+    })
+    expect(page.waitForURL).toHaveBeenCalledWith(/thankyou/, expect.objectContaining({ timeout: 30000 }))
+  })
+
+  it('waitAfterPlaceOrder returns timeout when neither comes', async () => {
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.waitAfterPlaceOrder(50)).toEqual({ kind: 'timeout' })
+  })
 })
 
 describe('time boxes and fail-closed guard', () => {

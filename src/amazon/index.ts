@@ -4,7 +4,7 @@ import { parseAmazonConfig } from './config.ts'
 import { fileLock, DEFAULT_LOCK_PATH } from './lock.ts'
 import { openSession, PROFILE_DIR, type AmazonSession } from './session.ts'
 import { attemptPurchase } from './buyer.ts'
-import { AmazonWatcher } from './watcher.ts'
+import { AmazonWatcher, bankCheckNotification } from './watcher.ts'
 import { startTicker } from './ticker.ts'
 import { scheduleHeartbeat } from '../heartbeat.ts'
 import { sendNotification } from '../notify.ts'
@@ -42,10 +42,15 @@ try {
   process.exit(1)
 }
 
+// Not awaited: the purchase keeps waiting for the confirmation while ntfy sends.
+function onBankCheck(asin: string): void {
+  sendNotification(bankCheckNotification(asin)).catch(err => console.error('Bank-check notification failed:', errorSummary(err)))
+}
+
 const watcher = new AmazonWatcher({
   config,
   fetchProduct: asin => session.fetchProduct(asin),
-  purchase: (asin, _html) => attemptPurchase(asin, { driver: session.driver, config, lock }),
+  purchase: (asin, _html) => attemptPurchase(asin, { driver: session.driver, config, lock, onBankCheck }),
   lock,
   notify: sendNotification,
 })

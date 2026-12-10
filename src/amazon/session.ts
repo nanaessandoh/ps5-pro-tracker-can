@@ -3,7 +3,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { BuyNowResult, CheckoutDriver } from './buyer.ts'
+import type { AfterPlaceOrder, BuyNowResult, CheckoutDriver } from './buyer.ts'
 import { createBuyBoxScanner, readUntil } from './stream.ts'
 
 export const PROFILE_DIR = join(homedir(), '.ps5-amazon-chrome-profile')
@@ -46,6 +46,9 @@ const CHECKOUT_ALERT =
   '[data-messageid="ItemQuantityUnavailableCVMessage"], [data-messageid="STMA-purchase-level-message"], #checkout_portal_oos_div'
 // Not the shimmer placeholder: it renders before the Place order button does.
 const CHECKOUT_READY = `${PLACE_ORDER}, ${PROCEED_TO_CHECKOUT}, ${CHECKOUT_ALERT}`
+
+// Amazon's "Verify payment" step-up form (3-D Secure) after Place order.
+const BANK_CHECK = '#pmts-form-continue'
 
 const RACE_TIMEOUT_MS = 20000
 const STEP_TIMEOUT_MS = 10000
@@ -180,6 +183,28 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
       // Single attempt, no retry: a failure may still have placed the order.
       // A click landing after this box rejects is covered by the buyer's 'uncertain' outcome + pending lock.
       await boxed(page.locator(PLACE_ORDER).first().click({ timeout: STEP_TIMEOUT_MS }), STEP_TIMEOUT_MS + 2000, 'click Place order')
+    },
+
+    async waitAfterPlaceOrder(timeoutMs) {
+      const page = await pages.live()
+      const branches: Promise<AfterPlaceOrder>[] = [
+        page.waitForURL(/thankyou/, { timeout: timeoutMs }).then(async () => ({
+          kind: 'confirmed' as const,
+          html: await boxed(page.content(), STEP_TIMEOUT_MS, 'content'),
+          url: page.url(),
+        })),
+        page.waitForSelector(BANK_CHECK, { state: 'attached', timeout: timeoutMs }).then(() => ({ kind: 'bankCheck' as const })),
+      ]
+      for (const b of branches) b.catch(() => {}) // losers must not leave unhandled rejections
+      let timer: ReturnType<typeof setTimeout>
+      const deadline = new Promise<AfterPlaceOrder>(resolve => {
+        timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)
+      })
+      try {
+        return await Promise.race([Promise.any(branches).catch((): AfterPlaceOrder => ({ kind: 'timeout' })), deadline])
+      } finally {
+        clearTimeout(timer!)
+      }
     },
 
     async waitForConfirmation(timeoutMs) {

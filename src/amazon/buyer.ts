@@ -13,12 +13,19 @@ import {
 
 export type BuyNowResult = 'checkout' | 'popup' | 'signin' | 'unknown'
 
+/** What the page did after Place order: thank-you page, the bank check, or nothing in time. */
+export type AfterPlaceOrder =
+  | { kind: 'confirmed'; html: string; url: string }
+  | { kind: 'bankCheck' }
+  | { kind: 'timeout' }
+
 export interface CheckoutDriver {
   openProduct(asin: string): Promise<string>
   clickBuyNow(): Promise<BuyNowResult>
   checkoutHtml(): Promise<string>
   currentUrl(): string
   clickPlaceOrder(): Promise<void>
+  waitAfterPlaceOrder(timeoutMs: number): Promise<AfterPlaceOrder>
   waitForConfirmation(timeoutMs: number): Promise<{ html: string; url: string } | null>
   /** Saves the current page (HTML + screenshot) for diagnosis; returns the HTML path or null. Never throws. */
   saveEvidence?(label: string): Promise<string | null>
@@ -74,7 +81,7 @@ async function placedByBuyNow(
 }
 
 // Milliseconds spent in each driver step of one attempt, for the attempt log line.
-type Steps = Partial<Record<'product' | 'buyNow' | 'checkout' | 'placeOrder', number>>
+type Steps = Partial<Record<'product' | 'buyNow' | 'checkout' | 'placeOrder' | 'verify', number>>
 
 async function timed<T>(steps: Steps, name: keyof Steps, p: () => Promise<T>): Promise<T> {
   const t = Date.now()
@@ -151,7 +158,13 @@ async function reachCheckout(
   return { ok: true, summary: s }
 }
 
-type Deps = { driver: CheckoutDriver; config: AmazonConfig; lock: Lock }
+type Deps = {
+  driver: CheckoutDriver
+  config: AmazonConfig
+  lock: Lock
+  /** Called when Amazon asks the bank to verify the payment (owner must enter a PIN). */
+  onBankCheck?: (asin: string) => void
+}
 
 const outcomeReason = (o: PurchaseOutcome): string | null =>
   o.kind === 'aborted' || o.kind === 'uncertain' ? o.reason : o.kind === 'popup' ? 'popup' : null
@@ -203,11 +216,25 @@ async function runAttempt(asin: string, deps: Deps, steps: Steps): Promise<Purch
   // From here the order may exist. Never retry the click; failures are 'uncertain'.
   let placed: { placed: boolean; orderId: string | null }
   try {
-    const conf = await timed(steps, 'placeOrder', async () => {
+    const after = await timed(steps, 'placeOrder', async () => {
       await driver.clickPlaceOrder()
-      return driver.waitForConfirmation(CONFIRMATION_TIMEOUT_MS)
+      return driver.waitAfterPlaceOrder(CONFIRMATION_TIMEOUT_MS)
     })
-    if (conf === null) return { kind: 'uncertain', asin, reason: 'no confirmation after Place order' }
+    let conf: { html: string; url: string } | null
+    if (after.kind === 'confirmed') {
+      conf = after
+    } else if (after.kind === 'bankCheck') {
+      // Amazon holds the order while the bank verifies; the owner enters the PIN.
+      try {
+        deps.onBankCheck?.(asin)
+      } catch (e) {
+        console.error(`amazon: bank-check alert failed: ${msg(e)}`)
+      }
+      conf = await timed(steps, 'verify', () => driver.waitForConfirmation(config.verifyWaitMs))
+      if (conf === null) return { kind: 'uncertain', asin, reason: 'no confirmation after bank check' }
+    } else {
+      return { kind: 'uncertain', asin, reason: 'no confirmation after Place order' }
+    }
     placed = parseOrderConfirmation(conf.html, conf.url)
   } catch (e) {
     return { kind: 'uncertain', asin, reason: `error after Place order: ${msg(e)}` }

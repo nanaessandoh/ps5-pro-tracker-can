@@ -35,6 +35,16 @@ type Fetched = { asin: string; state: ProductState; html: string } | { asin: str
 const AVG_WEIGHT = 0.2
 
 const link = (asin: string) => `https://www.amazon.ca/dp/${asin}`
+
+/** Sent when Amazon asks the bank to verify the payment after Place order. */
+export function bankCheckNotification(asin: string): Notification {
+  return {
+    title: `${TITLE} Enter Bank PIN`,
+    message: `Amazon is verifying the payment for ${asin} with your bank. Enter the PIN from your banking app in the Chrome window on the Mac.`,
+    priority: 5,
+    click: 'https://www.amazon.ca/gp/css/order-history',
+  }
+}
 const errMsg = errorSummary
 
 export class AmazonWatcher {

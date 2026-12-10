@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { attemptPurchase, type CheckoutDriver, type BuyNowResult } from '../../src/amazon/buyer.ts'
+import { attemptPurchase, type CheckoutDriver, type BuyNowResult, type AfterPlaceOrder } from '../../src/amazon/buyer.ts'
 import type { AmazonConfig } from '../../src/amazon/config.ts'
 import type { Lock, LockState } from '../../src/amazon/lock.ts'
 
@@ -32,6 +32,7 @@ function setup(over: {
     checkoutHtml: vi.fn(async () => over.checkoutHtml ?? CHECKOUT),
     currentUrl: vi.fn(() => over.url ?? CHECKOUT_URL),
     clickPlaceOrder: vi.fn(async () => {}),
+    waitAfterPlaceOrder: vi.fn(async (_t: number): Promise<AfterPlaceOrder> => ({ kind: 'confirmed', html: CONFIRM, url: CONFIRM_URL })),
     waitForConfirmation: vi.fn(async (_t: number) => ({ html: CONFIRM, url: CONFIRM_URL }) as { html: string; url: string } | null),
     saveEvidence: vi.fn(async (_label: string): Promise<string | null> => '/ev/attempt.html'),
   }
@@ -41,8 +42,9 @@ function setup(over: {
     markPlaced: vi.fn((_id: string | null) => {}),
   }
   const config = { ...baseConfig, ...over.config }
-  const run = () => attemptPurchase(ASIN, { driver: driver as CheckoutDriver, config, lock: lock as Lock })
-  return { driver, lock, run }
+  const onBankCheck = vi.fn((_asin: string) => {})
+  const run = () => attemptPurchase(ASIN, { driver: driver as CheckoutDriver, config, lock: lock as Lock, onBankCheck })
+  return { driver, lock, run, onBankCheck }
 }
 
 describe('attemptPurchase', () => {
@@ -109,7 +111,7 @@ describe('attemptPurchase', () => {
       await a.run()
       expect(a.driver.saveEvidence).toHaveBeenCalledWith('popup')
       const b = setup()
-      b.driver.waitForConfirmation.mockResolvedValue(null)
+      b.driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'timeout' })
       await b.run()
       expect(b.driver.saveEvidence).toHaveBeenCalledWith('no confirmation after Place order')
     })
@@ -150,20 +152,21 @@ describe('attemptPurchase', () => {
     expect(lock.writePending).toHaveBeenCalledWith(ASIN)
     expect(lock.writePending.mock.invocationCallOrder[0]).toBeLessThan(driver.clickPlaceOrder.mock.invocationCallOrder[0])
     expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
-    expect(driver.waitForConfirmation).toHaveBeenCalledWith(30000)
+    expect(driver.waitAfterPlaceOrder).toHaveBeenCalledWith(30000)
+    expect(driver.waitForConfirmation).not.toHaveBeenCalled()
     expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
   })
 
   it('armed: no confirmation -> uncertain, lock stays pending', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockResolvedValue(null)
-    expect(await run()).toMatchObject({ kind: 'uncertain', asin: ASIN })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'timeout' })
+    expect(await run()).toMatchObject({ kind: 'uncertain', asin: ASIN, reason: 'no confirmation after Place order' })
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
 
   it('armed: non-placed confirmation page -> uncertain', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockResolvedValue({ html: CHECKOUT, url: 'https://www.amazon.ca/checkout/p/p-1/spc' })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'confirmed', html: CHECKOUT, url: 'https://www.amazon.ca/checkout/p/p-1/spc' })
     expect(await run()).toMatchObject({ kind: 'uncertain' })
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
@@ -176,9 +179,9 @@ describe('attemptPurchase', () => {
     expect(lock.markPlaced).not.toHaveBeenCalled()
   })
 
-  it('armed: waitForConfirmation throws -> uncertain', async () => {
+  it('armed: waitAfterPlaceOrder throws -> uncertain', async () => {
     const { driver, lock, run } = setup()
-    driver.waitForConfirmation.mockRejectedValue(new Error('nav'))
+    driver.waitAfterPlaceOrder.mockRejectedValue(new Error('nav'))
     expect(await run()).toMatchObject({ kind: 'uncertain' })
     expect(driver.clickPlaceOrder).toHaveBeenCalledTimes(1)
     expect(lock.markPlaced).not.toHaveBeenCalled()
@@ -381,5 +384,47 @@ describe('attemptPurchase', () => {
     const { driver, run } = setup({ lockState: { state: 'placed', at: 'x', asin: ASIN, orderId: null } })
     expect(await run()).toMatchObject({ kind: 'aborted', reason: 'locked' })
     expect(driver.openProduct).not.toHaveBeenCalled()
+  })
+})
+
+describe('bank check after Place order', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('bank check -> onBankCheck once, waits verifyWaitMs, then ordered', async () => {
+    const { driver, lock, run, onBankCheck } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    expect(await run()).toMatchObject({ kind: 'ordered', orderId: '702-1234567-1234567' })
+    expect(onBankCheck).toHaveBeenCalledOnce()
+    expect(onBankCheck).toHaveBeenCalledWith(ASIN)
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(600000)
+    expect(lock.markPlaced).toHaveBeenCalledWith('702-1234567-1234567')
+    const line = vi.mocked(console.log).mock.calls.map(c => String(c[0])).find(l => l.includes('attempt')) ?? ''
+    expect(line).toMatch(/verify \d+ms/)
+  })
+
+  it('bank check then no confirmation -> uncertain, lock stays pending', async () => {
+    const { driver, lock, run } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    driver.waitForConfirmation.mockResolvedValue(null)
+    expect(await run()).toMatchObject({ kind: 'uncertain', reason: 'no confirmation after bank check' })
+    expect(lock.markPlaced).not.toHaveBeenCalled()
+  })
+
+  it('a throwing onBankCheck still waits for the confirmation', async () => {
+    const { driver, run, onBankCheck } = setup()
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    onBankCheck.mockImplementation(() => { throw new Error('ntfy down') })
+    expect(await run()).toMatchObject({ kind: 'ordered' })
+  })
+
+  it('uses the configured verifyWaitMs', async () => {
+    const { driver, run } = setup({ config: { verifyWaitMs: 45000 } })
+    driver.waitAfterPlaceOrder.mockResolvedValue({ kind: 'bankCheck' })
+    await run()
+    expect(driver.waitForConfirmation).toHaveBeenCalledWith(45000)
   })
 })

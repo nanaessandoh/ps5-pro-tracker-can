@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { AmazonWatcher, type WatcherDeps } from '../../src/amazon/watcher.ts'
+import { AmazonWatcher, bankCheckNotification, type WatcherDeps } from '../../src/amazon/watcher.ts'
 import type { AmazonConfig } from '../../src/amazon/config.ts'
 import type { Lock, LockState } from '../../src/amazon/lock.ts'
 import type { PurchaseOutcome } from '../../src/amazon/buyer.ts'
@@ -605,6 +605,17 @@ describe('AmazonWatcher', () => {
       slow.fetchProduct.mockImplementation(async () => { slow.clock.advance(600); return OOS })
       await slow.w.tick()
       expect(slow.w.nextDelayMs()).toBe(10000)
+    })
+  })
+})
+
+describe('bankCheckNotification', () => {
+  it('asks for the bank PIN at priority 5', () => {
+    expect(bankCheckNotification('B0FTMY4YZ2')).toEqual({
+      title: '🛒 Amazon Auto-Buy Enter Bank PIN',
+      message: 'Amazon is verifying the payment for B0FTMY4YZ2 with your bank. Enter the PIN from your banking app in the Chrome window on the Mac.',
+      priority: 5,
+      click: 'https://www.amazon.ca/gp/css/order-history',
     })
   })
 })
