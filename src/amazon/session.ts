@@ -18,6 +18,10 @@ export const productUrl = (asin: string): string =>
 
 // Whole check, body included: a hung request must not stall the watcher.
 const CHECK_TIMEOUT_MS = 8000
+const ACCEPT_LANGUAGE = 'en-CA,en;q=0.9'
+// Direct mode posts: Buy Now answered in ~1.7 s in the capture; Place order may be slower.
+const BUY_NOW_POST_TIMEOUT_MS = 15000
+const PLACE_ORDER_POST_TIMEOUT_MS = 30000
 
 export const cookieHeader = (cookies: { name: string; value: string }[]): string =>
   cookies.map(c => `${c.name}=${c.value}`).join('; ')
@@ -119,6 +123,33 @@ const onAmazonCa = (url: string): boolean => {
   }
 }
 
+// Direct mode: posts a form with Chrome's cookies (context.request shares them) and
+// follows redirects. The response is disposed after reading (AGENTS.md: off-heap bodies).
+async function postForm(
+  context: BrowserContext,
+  form: FormRequest,
+  referer: string,
+  timeout: number,
+): Promise<{ html: string; url: string }> {
+  if (!onAmazonCa(form.action)) throw new Error('refusing to post a form off amazon.ca')
+  const res = await context.request.post(form.action, {
+    data: new URLSearchParams(form.fields).toString(),
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: AMAZON_ORIGIN,
+      referer,
+      'accept-language': ACCEPT_LANGUAGE,
+    },
+    maxRedirects: 10,
+    timeout,
+  })
+  try {
+    return { html: await res.text(), url: res.url() }
+  } finally {
+    await res.dispose()
+  }
+}
+
 // The driver's page; reopened if it was closed (e.g. the user closed the tab).
 interface PageSource {
   live(): Promise<Page>
@@ -127,7 +158,7 @@ interface PageSource {
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'attempt'
 
-function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driver'] {
+function makeDriver(pages: PageSource, evidenceDir: string, context: BrowserContext): AmazonSession['driver'] {
   return {
     // Progressive: returns as soon as the Buy Now button is in the page, not at
     // DOMContentLoaded (the buy box arrives at ~0.7 s of a ~1.5 s page).
@@ -205,6 +236,16 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
       return buyNowResult(page)
     },
 
+    requestBuyNow: (form, asin) => postForm(context, form, productUrl(asin), BUY_NOW_POST_TIMEOUT_MS),
+
+    requestPlaceOrder: (form, referer) => postForm(context, form, referer, PLACE_ORDER_POST_TIMEOUT_MS),
+
+    // Direct mode, bank check: puts the page in Chrome so the owner can enter the PIN.
+    async showInBrowser(url) {
+      const page = await pages.live()
+      await boxed(page.goto(url, { waitUntil: 'commit', timeout: 15000 }), 20000, 'goto')
+    },
+
     async checkoutHtml() {
       const page = await pages.live()
       await boxed(
@@ -216,11 +257,17 @@ function makeDriver(pages: PageSource, evidenceDir: string): AmazonSession['driv
       return boxed(page.content(), STEP_TIMEOUT_MS, 'content')
     },
 
-    async saveEvidence(label) {
+    // html: the page Amazon answered to a direct-mode request; Chrome never showed it,
+    // so there is no screenshot.
+    async saveEvidence(label, html) {
       try {
-        const page = await pages.live()
         mkdirSync(evidenceDir, { recursive: true, mode: 0o700 })
         const base = join(evidenceDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${slug(label)}`)
+        if (html !== undefined) {
+          writeFileSync(`${base}.html`, html, { mode: 0o600 })
+          return `${base}.html`
+        }
+        const page = await pages.live()
         writeFileSync(`${base}.html`, await boxed(page.content(), STEP_TIMEOUT_MS, 'content'), { mode: 0o600 })
         await boxed(page.screenshot({ path: `${base}.png`, fullPage: true }), STEP_TIMEOUT_MS, 'screenshot').catch(() => {})
         return `${base}.html`
@@ -309,7 +356,7 @@ export async function openSession(
         headers: {
           Cookie: cookieHeader(await context.cookies(AMAZON_ORIGIN)),
           'User-Agent': userAgent,
-          'Accept-Language': 'en-CA,en;q=0.9',
+          'Accept-Language': ACCEPT_LANGUAGE,
           Accept: 'text/html,application/xhtml+xml',
         },
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
@@ -325,7 +372,7 @@ export async function openSession(
         console.warn('Amazon page not parked:', errorSummary(e))
       }
     },
-    driver: makeDriver(pages, evidenceDir),
+    driver: makeDriver(pages, evidenceDir, context),
     onClose(cb) {
       context.on('close', () => cb())
     },

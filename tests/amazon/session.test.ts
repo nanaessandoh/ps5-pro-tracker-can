@@ -41,7 +41,7 @@ function makePage(o: LocatorOpts = {}) {
 }
 
 let page: ReturnType<typeof makePage>
-const request = { get: vi.fn() }
+const request = { get: vi.fn(), post: vi.fn() }
 const context = {
   pages: vi.fn(() => [page]),
   newPage: vi.fn(async () => page),
@@ -610,7 +610,85 @@ describe('time boxes and fail-closed guard', () => {
   })
 })
 
+describe('driver.requestBuyNow / requestPlaceOrder / showInBrowser', () => {
+  const FORM = {
+    action: 'https://www.amazon.ca/checkout/entry/buynow?asin=B0GJGZ278G',
+    fields: [['ASIN', 'B0GJGZ278G'], ['a b', 'x&y'], ['ASIN', 'dup']] as [string, string][],
+  }
+  const response = (over: Record<string, unknown> = {}) => ({
+    text: vi.fn(async () => '<html>checkout</html>'),
+    url: vi.fn(() => 'https://www.amazon.ca/checkout/p/p-1/spc'),
+    dispose: vi.fn(async () => {}),
+    ...over,
+  })
+
+  it('requestBuyNow posts the fields urlencoded in order, follows redirects, returns html + final url, disposes', async () => {
+    const res = response()
+    request.post.mockResolvedValue(res)
+    const s = await openSession('/tmp/p')
+    expect(await s.driver.requestBuyNow(FORM, 'B0GJGZ278G')).toEqual({
+      html: '<html>checkout</html>',
+      url: 'https://www.amazon.ca/checkout/p/p-1/spc',
+    })
+    expect(request.post).toHaveBeenCalledWith(FORM.action, {
+      data: 'ASIN=B0GJGZ278G&a+b=x%26y&ASIN=dup',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://www.amazon.ca',
+        referer: productUrl('B0GJGZ278G'),
+        'accept-language': 'en-CA,en;q=0.9',
+      },
+      maxRedirects: 10,
+      timeout: 15000,
+    })
+    expect(res.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('requestPlaceOrder uses the checkout URL as referer and a 30 s timeout', async () => {
+    request.post.mockResolvedValue(response())
+    const s = await openSession('/tmp/p')
+    await s.driver.requestPlaceOrder({ ...FORM, action: 'https://www.amazon.ca/checkout/p/p-1/spc/place-order' }, 'https://www.amazon.ca/checkout/p/p-1/spc')
+    expect(request.post).toHaveBeenCalledWith(
+      'https://www.amazon.ca/checkout/p/p-1/spc/place-order',
+      expect.objectContaining({
+        headers: expect.objectContaining({ referer: 'https://www.amazon.ca/checkout/p/p-1/spc' }),
+        maxRedirects: 10,
+        timeout: 30000,
+      }),
+    )
+  })
+
+  it('disposes the response when reading the body fails', async () => {
+    const res = response({ text: vi.fn(async () => { throw new Error('body') }) })
+    request.post.mockResolvedValue(res)
+    const s = await openSession('/tmp/p')
+    await expect(s.driver.requestBuyNow(FORM, 'B0GJGZ278G')).rejects.toThrow('body')
+    expect(res.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an action off amazon.ca without sending', async () => {
+    const s = await openSession('/tmp/p')
+    await expect(s.driver.requestPlaceOrder({ ...FORM, action: 'https://evil.example/x' }, 'https://www.amazon.ca/')).rejects.toThrow(/amazon\.ca/)
+    expect(request.post).not.toHaveBeenCalled()
+  })
+
+  it('showInBrowser loads the URL in Chrome with waitUntil commit', async () => {
+    const s = await openSession('/tmp/p')
+    await s.driver.showInBrowser('https://www.amazon.ca/checkout/p/p-1/spc')
+    expect(page.goto).toHaveBeenCalledWith('https://www.amazon.ca/checkout/p/p-1/spc', expect.objectContaining({ waitUntil: 'commit', timeout: 15000 }))
+  })
+})
+
 describe('driver.saveEvidence', () => {
+  it('saves the given HTML (direct mode) instead of the Chrome page, without a screenshot', async () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'ev-')), 'evidence')
+    const s = await openSession('/tmp/p', { evidenceDir: dir })
+    const path = await s.driver.saveEvidence('sold out at checkout', '<html>http page</html>')
+    expect(readFileSync(path!, 'utf8')).toBe('<html>http page</html>')
+    expect(page.content).not.toHaveBeenCalled()
+    expect(page.screenshot).not.toHaveBeenCalled()
+  })
+
   it('writes page html and a screenshot to a private evidence dir and returns the html path', async () => {
     const dir = join(mkdtempSync(join(tmpdir(), 'ev-')), 'evidence')
     const s = await openSession('/tmp/p', { evidenceDir: dir })

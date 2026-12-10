@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { buyNowForm, parseForm } from '../../src/amazon/forms.ts'
+import { buyNowForm, parseForm, placeOrderForm } from '../../src/amazon/forms.ts'
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
 const SIGNED_IN = fx('product-buybox-signedin.html')
@@ -119,4 +119,39 @@ describe('parseForm', () => {
 
   it('reads values with > inside quotes', () =>
     expect(parseForm(form('<input name="a" value="x>y"><input name="b" value=\'z\'>'), byId)!.fields).toEqual([['a', 'x>y'], ['b', 'z']]))
+})
+
+describe('placeOrderForm', () => {
+  const HTTP = fx('checkout-http.html')
+  const ENABLED = '<input id="placeOrder" name="placeYourOrder1" title="Place your order" data-client-component'
+
+  it('posts #spc-form with the first enabled Place order button and hasWorkingJavascript', () => {
+    expect(placeOrderForm(HTTP)).toEqual({
+      action:
+        'https://www.amazon.ca/checkout/p/p-000-0000000-0000000/spc/place-order?pipelineType=Chewbacca&isBuyNow=1&referrer=spc&ref_=chk_spc_chw_placeOrder',
+      fields: [
+        ['anti-csrftoken-a2z', 'TOKEN2'],
+        ['subtotalLineType', 'ITEMS_TAX_EXCLUSIVE'],
+        ['placeYourOrder1', 'Place your order'],
+        ['hasWorkingJavascript', '1'],
+      ],
+    })
+  })
+
+  it('sends one Place order field when two buttons are enabled', () => {
+    const two = HTTP.replace('disabled="disabled" ', '')
+    expect(placeOrderForm(two)!.fields.filter(([n]) => n === 'placeYourOrder1')).toHaveLength(1)
+  })
+
+  it('returns null without an enabled Place order button', () => {
+    expect(placeOrderForm(fx('checkout-no-placeorder.html'))).toBeNull()
+    expect(placeOrderForm(HTTP.replace(ENABLED, ENABLED.replace('<input ', '<input disabled ')))).toBeNull()
+  })
+
+  it('returns null when the button is outside #spc-form', () => {
+    const outside = HTTP.replace('<span id="submitOrderButtonId"', '</form><form id="other"><span id="submitOrderButtonId"')
+    expect(placeOrderForm(outside)).toBeNull()
+  })
+
+  it('returns null without #spc-form', () => expect(placeOrderForm(HTTP.replace('id="spc-form"', 'id="x"'))).toBeNull())
 })

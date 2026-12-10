@@ -81,6 +81,7 @@ function findForm(html: string, match: (openTag: string) => boolean): { openTag:
 // Successful controls in document order (HTML form submission rules, the parts Amazon uses).
 function fieldsOf(body: string, submitter?: string): [string, string][] {
   const fields: [string, string][] = []
+  let submitted = false // only the one button that was "clicked" is sent
   for (const m of body.matchAll(CONTROL)) {
     const control = m[0]
     const kind = control.slice(1, 7).toLowerCase()
@@ -104,7 +105,10 @@ function fieldsOf(body: string, submitter?: string): [string, string][] {
     const type = (a.get('type') ?? 'text').toLowerCase()
     const value = a.get('value')
     if (type === 'submit') {
-      if (name === submitter) fields.push([name, value ?? 'Submit'])
+      if (name === submitter && !submitted) {
+        fields.push([name, value ?? 'Submit'])
+        submitted = true
+      }
     } else if (type === 'checkbox' || type === 'radio') {
       if (a.has('checked')) fields.push([name, value ?? 'on'])
     } else if (!['image', 'button', 'reset', 'file'].includes(type)) {
@@ -153,4 +157,15 @@ export function buyNowForm(html: string): FormRequest | null {
     if (input) fields.push([name, input.get('value') ?? ''])
   }
   return { action, fields }
+}
+
+/**
+ * Place order on an HTTP checkout page (capture, 2026-12-10): the #spc-form fields,
+ * the first enabled `placeYourOrder1` button, and `hasWorkingJavascript=1`, which
+ * Chrome adds. Null without an enabled Place order button inside #spc-form.
+ */
+export function placeOrderForm(html: string): FormRequest | null {
+  const form = parseForm(html, tag => /\sid=["']spc-form["']/.test(tag), 'placeYourOrder1')
+  if (form === null || !form.fields.some(([n]) => n === 'placeYourOrder1')) return null
+  return { action: form.action, fields: [...form.fields, ['hasWorkingJavascript', '1']] }
 }

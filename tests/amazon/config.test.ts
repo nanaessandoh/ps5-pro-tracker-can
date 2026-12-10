@@ -62,9 +62,10 @@ describe('parseAmazonConfig', () => {
 
   it('buy mode browser', () => expect(parseAmazonConfig({ AMAZON_BUY_MODE: 'browser' }).buyMode).toBe('browser'))
   it('buy mode hybrid', () => expect(parseAmazonConfig({ AMAZON_BUY_MODE: 'hybrid' }).buyMode).toBe('hybrid'))
-  it.each(['direct', 'fast'])('rejects buy mode %s', (v) =>
+  it('buy mode direct', () => expect(parseAmazonConfig({ AMAZON_BUY_MODE: 'direct' }).buyMode).toBe('direct'))
+  it.each(['fast', 'Direct '])('rejects buy mode %s', (v) =>
     expect(() => parseAmazonConfig({ AMAZON_BUY_MODE: v })).toThrow(
-      `AMAZON_BUY_MODE must be one of browser, hybrid, got "${v}"`,
+      `AMAZON_BUY_MODE must be one of browser, hybrid, direct, got "${v}"`,
     ))
 
   it('parallel checks 2', () => expect(parseAmazonConfig({ AMAZON_PARALLEL_CHECKS: '2' }).parallelChecks).toBe(2))
