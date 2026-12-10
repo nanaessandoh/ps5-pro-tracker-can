@@ -8,6 +8,7 @@
     "service:install": "scripts/launchd/install.sh",
     "service:uninstall": "scripts/launchd/uninstall.sh",
     "amazon:login": "tsx scripts/spike-amazon-detector.ts login",
+    "amazon:test-buy": "tsx scripts/amazon-test-buy.ts",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {

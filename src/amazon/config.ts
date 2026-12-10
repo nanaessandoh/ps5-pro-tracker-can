@@ -3,7 +3,7 @@ import { normalisePostal } from './parse.ts'
 /** How a purchase reaches checkout and Place order (see AGENTS.md). */
 export type BuyMode = 'browser' | 'hybrid' | 'direct'
 // 'direct' is accepted once its implementation lands.
-const BUY_MODES: readonly BuyMode[] = ['browser', 'hybrid', 'direct']
+export const BUY_MODES: readonly BuyMode[] = ['browser', 'hybrid', 'direct']
 
 export interface AmazonConfig {
   asins: string[]
