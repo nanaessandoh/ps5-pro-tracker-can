@@ -248,3 +248,18 @@ POST Place order in dry run".
 - Exact stop marker, from the captured page.
 - Fixture scrubbing (name, address, card, order and session ids, CSRF tokens).
 - Scheduler details for parallel checks.
+
+## Test-buy results (2026-12-10, B0GJGZ278G, $29.27, sold by Amazon.ca)
+
+`npm run amazon:test-buy`, agent paused, Chrome parked on the product page. Times from the start of the streamed check.
+
+| Mode | Run | Check | Product | Buy Now | Checkout read | Place order | Total |
+|---|---|---|---|---|---|---|---|
+| browser | dry | 826 ms (426 KB) | 989 ms | 1699 ms | 48 ms | — | 3574 ms to checkout |
+| hybrid | dry | 690 ms (447 KB) | — | 1521 ms | 51 ms | — | 2270 ms to checkout |
+| direct | dry | 672 ms (391 KB) | — | 1519 ms | — | — | 2203 ms to checkout |
+| hybrid | **live** | 728 ms (426 KB) | — | 1646 ms | 62 ms | 2461 ms | **4913 ms, ordered** |
+
+- The live hybrid order was confirmed (thank-you page, order id read, test lock marked placed). Amazon asked for no bank check on this order, so the PIN path is still untested live.
+- Hybrid and direct both save ~1.3 s over browser (no product page load in Chrome). Direct saves only the checkout read (~50 ms) over hybrid at checkout, but its live path (Place order POST, bank check shown in Chrome by URL) is not yet proven.
+- The floor is Amazon: Buy Now ~1.5–1.7 s and Place order ~2.5 s server time. Sub-second end to end is not possible with Amazon's checkout; detection is ~0.7 s.
