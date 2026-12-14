@@ -1,6 +1,13 @@
 import { it, expect, afterAll } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import v8 from 'node:v8'
+import { runInNewContext } from 'node:vm'
+import type { Page } from 'playwright'
+
+// A full GC on demand, without --expose-gc on the command line.
+v8.setFlagsFromString('--expose-gc')
+const gc = runInNewContext('gc') as () => void
 
 // Tests run against real Playwright browser — no mock.
 // getBrowser() must return the same instance across calls (singleton).
@@ -69,6 +76,27 @@ it('does not load images', async () => {
   }
   expect(hits).toContain('/')
   expect(hits).not.toContain('/x.png')
+}, 30000)
+
+// playwright-extra 4.3.6 caches every page it hands to the stealth plugin in
+// module-level Maps and never removes them, so every closed page stayed in
+// memory (the tracker's heap grew ~300 MB a day). patches/ makes them WeakMaps.
+it('lets a closed page be garbage collected', async () => {
+  const { getBrowser, closeBrowser } = await import('../src/browser.ts')
+  const ctx = await getBrowser()
+  let page: Page | null = await ctx.newPage()
+  await page.goto('about:blank')
+  const ref = new WeakRef(page)
+  await page.close()
+  page = null
+  for (let i = 0; i < 20 && ref.deref(); i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    gc()
+  }
+  // A boolean: on failure Vitest would try to serialize the whole Page.
+  const collected = ref.deref() === undefined
+  await closeBrowser()
+  expect(collected).toBe(true)
 }, 30000)
 
 afterAll(async () => {

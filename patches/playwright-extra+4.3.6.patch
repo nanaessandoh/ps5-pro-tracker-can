@@ -1,0 +1,32 @@
+diff --git a/node_modules/playwright-extra/dist/index.cjs.js b/node_modules/playwright-extra/dist/index.cjs.js
+index fcbe500..1dbdbdc 100644
+--- a/node_modules/playwright-extra/dist/index.cjs.js
++++ b/node_modules/playwright-extra/dist/index.cjs.js
+@@ -100,9 +100,9 @@ const isPuppeteerCompat = (obj) => {
+     return !!obj && typeof obj === 'object' && !!obj.isCompatShim;
+ };
+ const cache = {
+-    objectToShim: new Map(),
++    objectToShim: new WeakMap(),
+     cdpSession: {
+-        page: new Map(),
++        page: new WeakMap(),
+         browser: new Map()
+     }
+ };
+diff --git a/node_modules/playwright-extra/dist/index.esm.js b/node_modules/playwright-extra/dist/index.esm.js
+index a884b2c..49376f3 100644
+--- a/node_modules/playwright-extra/dist/index.esm.js
++++ b/node_modules/playwright-extra/dist/index.esm.js
+@@ -94,9 +94,9 @@ const isPuppeteerCompat = (obj) => {
+     return !!obj && typeof obj === 'object' && !!obj.isCompatShim;
+ };
+ const cache = {
+-    objectToShim: new Map(),
++    objectToShim: new WeakMap(),
+     cdpSession: {
+-        page: new Map(),
++        page: new WeakMap(),
+         browser: new Map()
+     }
+ };

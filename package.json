@@ -9,7 +9,8 @@
     "service:uninstall": "scripts/launchd/uninstall.sh",
     "amazon:login": "tsx scripts/spike-amazon-detector.ts login",
     "amazon:test-buy": "tsx scripts/amazon-test-buy.ts",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "axios": "^1.7.9",
@@ -22,6 +23,7 @@
   "devDependencies": {
     "@types/node": "^22.10.1",
     "@types/node-cron": "^3.0.11",
+    "patch-package": "^8.0.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
