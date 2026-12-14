@@ -61,6 +61,7 @@ src/
 - **Timeouts**: every axios call sets `timeout`; every Playwright `goto` sets `timeout`. A hung request must not stall the cycle.
 - **Status messages**: use `sendNotification` at priority 4 (ntfy high; Android delivers ≤3 silently, which hid the 7AM heartbeat). Reserve `sendAlert` (priority 5, siren tag) for stock alerts.
 - **No request interception on long-lived contexts**: never use `context.route()`/`page.route()` in the tracker. Playwright keeps unfinished routes in `_routesInFlight`, each retaining its closed page; this leaked ~2.3 MB/cycle and crashed the process (heap OOM) after ~27h.
+- **playwright-extra is patched**: 4.3.6 caches every page it hands to the stealth plugin in module-level Maps and never removes them, so every closed page stayed in memory (tracker heap grew ~300 MB/day). `patches/playwright-extra+4.3.6.patch` makes those caches WeakMaps; `postinstall` applies it (patch-package). Run `npm install` after pulling. Upgrading playwright-extra: check the caches again and regenerate the patch (`npx patch-package playwright-extra`). `tests/browser.test.ts` checks that a closed page can be garbage collected.
 - **Page cleanup**: always `await page.close()` in a `finally` block after Playwright page use.
 - **Price null**: `price: null` means unknown — the orchestrator must NOT notify. Never infer price.
 - **Dispose API responses**: every `context.request.*` response must be `dispose()`d in a `finally` after reading. Playwright otherwise keeps each body in memory (off the V8 heap) until the context closes; the Amazon process grew ~35 GB/day and was SIGKILLed by macOS.
@@ -100,7 +101,7 @@ MEMORY_RESTART_MB=3000      # optional; planned restart, must be > MEMORY_WARN_M
 
 ## Running as a service (launchd)
 
-`npm run service:install` installs three LaunchAgents: `com.ps5tracker.tracker`, `com.ps5tracker.amazon` (restarted on any exit, `KeepAlive`, at most once a minute) and `com.ps5tracker.caffeinate` (`caffeinate -i`). Logs: `~/Library/Logs/ps5-tracker/`. `npm run service:uninstall` stops and removes them. Agents run `node --import tsx` directly (no tsx wrapper) so SIGTERM from launchd reaches the shutdown handler. Re-run install after changing Node versions. The memory guard's planned restart relies on `KeepAlive`; without launchd the process just exits.
+`npm run service:install` installs three LaunchAgents: `com.ps5tracker.tracker`, `com.ps5tracker.amazon` (restarted on any exit, `KeepAlive`, at most once a minute) and `com.ps5tracker.caffeinate` (`caffeinate -i`). Logs: `~/Library/Logs/ps5-tracker/`. `npm run service:uninstall` stops and removes them. Agents run `node --import tsx` directly (no tsx wrapper) so SIGTERM from launchd reaches the shutdown handler. Re-run install after changing Node versions. After pulling new code, run `npm install` (applies `patches/`) before restarting the agents. The memory guard's planned restart relies on `KeepAlive`; without launchd the process just exits.
 
 Signal handling is owned by `index.ts`. Keep `handleSIGINT/SIGTERM/SIGHUP: false` on the Playwright launch — Playwright's defaults `process.exit(130)` before the "stopped" notification is sent.
 
